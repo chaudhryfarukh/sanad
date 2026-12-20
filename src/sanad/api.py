@@ -36,6 +36,7 @@ from sanad.errors import (
 )
 from sanad.qa import Answer, DoneEvent, Event, Source, SourcesEvent, TokenEvent, ask_stream
 from sanad.store import Document
+from sanad.text.glossary import Glossary
 
 log = logging.getLogger(__name__)
 
@@ -179,6 +180,12 @@ def build_embedder(settings: Settings) -> Embedder:
     return HashingEmbedder()
 
 
+def build_glossary(settings: Settings) -> Glossary | None:
+    if settings.glossary == "off":
+        return None
+    return Glossary.load(*([Path(settings.glossary)] if settings.glossary else []))
+
+
 def build_answerer(settings: Settings) -> Answerer:
     if settings.answerer == "claude":
         # Credentials resolve the SDK's usual way: ANTHROPIC_API_KEY, or a
@@ -198,7 +205,12 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        corpus = Corpus(settings.data_dir, build_embedder(settings), max_pages=settings.max_pages)
+        corpus = Corpus(
+            settings.data_dir,
+            build_embedder(settings),
+            max_pages=settings.max_pages,
+            glossary=build_glossary(settings),
+        )
         app.state.corpus = corpus
         app.state.answerer = answerer or build_answerer(settings)
         log.info(

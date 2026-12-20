@@ -25,6 +25,7 @@ from sanad.api import build_embedder
 from sanad.config import Settings
 from sanad.corpus import Corpus, SearchMode
 from sanad.text.analysis import answer_language, normalize
+from sanad.text.glossary import Glossary
 
 ROOT = Path(__file__).resolve().parent.parent
 MODES: tuple[SearchMode, ...] = ("bm25", "dense", "hybrid")
@@ -127,6 +128,9 @@ def main() -> int:
     parser.add_argument("--corpus", type=Path, default=ROOT / "eval" / "corpus")
     parser.add_argument("--questions", type=Path, default=ROOT / "eval" / "questions.jsonl")
     parser.add_argument("--embedder", choices=["hashing", "st"], default="hashing")
+    parser.add_argument(
+        "--no-glossary", action="store_true", help="search without cross-lingual expansion"
+    )
     parser.add_argument("--top-k", type=int, default=5, help="passages used for the decline check")
     parser.add_argument(
         "--fail-under",
@@ -142,7 +146,8 @@ def main() -> int:
     settings = Settings(embedder=args.embedder)
 
     with tempfile.TemporaryDirectory() as tmp:
-        corpus = Corpus(Path(tmp), build_embedder(settings))
+        glossary = None if args.no_glossary else Glossary.load()
+        corpus = Corpus(Path(tmp), build_embedder(settings), glossary=glossary)
         for path in sorted(args.corpus.iterdir()):
             corpus.add(path.name, path.read_bytes())
         stats = corpus.stats()
@@ -175,6 +180,7 @@ def main() -> int:
         f"{len(unanswerable)} unanswerable"
     )
     print(f"Embedder: {corpus.embedder_name}")
+    print(f"Glossary: {'off' if glossary is None else f'{len(glossary)} terms'}")
     print(
         f"Machine: {platform.machine()}, Python {platform.python_version()}; "
         f"median search {statistics.median(latencies):.1f} ms"
