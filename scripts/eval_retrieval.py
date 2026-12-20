@@ -23,12 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sanad.answering.base import Answerer
-from sanad.api import build_answerer, build_embedder, build_reranker
+from sanad.api import build_answerer, build_embedder, build_glossary, build_reranker
 from sanad.config import Settings
 from sanad.corpus import Corpus, SearchMode
 from sanad.qa import ask
 from sanad.text.analysis import answer_language, normalize
-from sanad.text.glossary import Glossary
 
 ROOT = Path(__file__).resolve().parent.parent
 MODES: tuple[SearchMode, ...] = ("bm25", "dense", "hybrid")
@@ -149,7 +148,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--questions", type=Path, default=ROOT / "eval" / "questions.jsonl")
     parser.add_argument("--embedder", choices=["hashing", "st"], default="hashing")
     parser.add_argument(
-        "--no-glossary", action="store_true", help="search without cross-lingual expansion"
+        "--no-glossary",
+        action="store_true",
+        help="search and answer without cross-lingual expansion",
     )
     parser.add_argument(
         "--dense-weight", type=float, default=Settings().dense_weight, help="hybrid fusion weight"
@@ -171,10 +172,14 @@ def main() -> int:
     questions = load_questions(args.questions)
     answerable = [q for q in questions if q.kind != "none"]
     unanswerable = [q for q in questions if q.kind == "none"]
-    settings = Settings(embedder=args.embedder, reranker=args.reranker)
+    settings = Settings(
+        embedder=args.embedder,
+        reranker=args.reranker,
+        glossary="off" if args.no_glossary else "",
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
-        glossary = None if args.no_glossary else Glossary.load()
+        glossary = build_glossary(settings)
         corpus = Corpus(
             Path(tmp),
             build_embedder(settings),
