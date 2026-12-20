@@ -67,8 +67,8 @@ class BM25:
         return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
     def _group_idf(self, group: tuple[str, ...]) -> float:
-        seen = [term for term in group if term in self._postings]
-        return max(self._idf(term) for term in seen or group)
+        seen = next((term for term in group if term in self._postings), None)
+        return self._idf(seen) if seen else max(self._idf(term) for term in group)
 
     def search(self, query: TermGroups, k: int) -> list[tuple[str, float]]:
         if not self._tf:
@@ -99,9 +99,13 @@ class BM25:
         internet-allowance paragraph. A query term the corpus has never seen
         gets the highest weight, so its absence counts the most.
 
-        A token's weight comes from the readings the corpus contains: an
-        alternative stem or a translation that never occurs says nothing
-        about how rare the word is.
+        A token's weight comes from its first reading the corpus contains.
+        Readings are ordered most literal first, so this is the word as the
+        user wrote it when the corpus has it, and an alternative stem or a
+        translation only when it does not. A reading that never occurs says
+        nothing about how rare the word is, and a translation's IDF comes
+        from the other language's share of the corpus, which is not
+        comparable.
         """
         groups = list(dict.fromkeys(query))
         tf = self._tf.get(key)
@@ -149,18 +153,26 @@ class VectorIndex:
         self.keys = [self.keys[i] for i in keep]
         self._rows = {key: row for row, key in enumerate(self.keys)}
 
+    def scores(self, vector: Vector) -> Vector:
+        """Cosine similarity with every row, in `keys` order."""
+        scores: Vector = self._matrix @ vector
+        return scores
+
     def search(self, vector: Vector, k: int) -> list[tuple[str, float]]:
+        return self.top(self.scores(vector), k)
+
+    def top(self, scores: Vector, k: int) -> list[tuple[str, float]]:
+        """The `k` best rows of a score array from `scores()`."""
         if not self.keys:
             return []
-        scores = self._matrix @ vector
         k = min(k, len(self.keys))
         top = np.argpartition(-scores, k - 1)[:k]
         order = sorted(top, key=lambda i: (-float(scores[i]), self.keys[i]))
         return [(self.keys[i], float(scores[i])) for i in order]
 
-    def similarity(self, key: str, vector: Vector) -> float:
-        row = self._rows.get(key)
-        return 0.0 if row is None else float(self._matrix[row] @ vector)
+    def row(self, key: str) -> int | None:
+        """Position of `key` in `keys`, and so in arrays from `scores()`."""
+        return self._rows.get(key)
 
     def save(self, path: Path, embedder_name: str) -> None:
         """Write atomically: a crash mid-write must never leave a truncated

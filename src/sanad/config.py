@@ -23,6 +23,8 @@ class Settings:
     llm_timeout_s: float = 60.0
     embedder: EmbedderName = "hashing"
     st_model: str = "intfloat/multilingual-e5-small"
+    glossary: str = ""
+    """Empty for the built-in glossary, "off" for none, or a file of extra terms."""
     max_upload_mb: int = 20
     max_pages: int = 500
     top_k: int = 5
@@ -54,6 +56,8 @@ class Settings:
             raise ValueError("SANAD_MIN_EVIDENCE must be between 0 and 1")
         if not 1 <= settings.top_k <= 20:
             raise ValueError("SANAD_TOP_K must be between 1 and 20")
+        if settings.glossary not in ("", "off") and not Path(settings.glossary).is_file():
+            raise ValueError(f"SANAD_GLOSSARY: no such file {settings.glossary}")
         return settings
 
     @property

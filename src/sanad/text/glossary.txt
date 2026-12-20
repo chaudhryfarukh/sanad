@@ -1,0 +1,190 @@
+# English-Arabic terms for internal policy documents: HR, payroll, travel,
+# expenses and IT. Used to expand search queries into the other language.
+#
+# Format: english words = arabic words. Commas separate synonyms; either side
+# may list several. Lookups are by analysed term (folded, light-stemmed), so
+# list each English inflection the S-stemmer does not reach ("paid", "pay").
+# Only single words are looked up; a multi-word entry is used as a translation
+# but never matched against the query.
+
+# Leave and time off
+leave, vacation, holiday, holidays, absence = إجازة, إجازات, غياب
+annual, yearly = سنوية, سنوي
+sick, sickness, illness, ill = مرضية, مرض
+medical, health, healthcare = طبي, طبية, صحية
+maternity = أمومة
+paternity = أبوة
+parental = والدية
+marriage, wedding, married = زواج
+bereavement, death, deceased, funeral = وفاة
+hajj, pilgrimage = حج
+umrah = عمرة
+eid = عيد
+unpaid = بدون أجر
+balance, entitlement, entitled = رصيد, يستحق, استحقاق
+carry, carried, carryover, forward = ترحيل, المرحلة
+encash, encashment = بدل نقدي
+public, official = رسمية, رسمي
+birth, childbirth, baby, newborn = ولادة, مولود
+
+# Time
+day, days = يوم, أيام
+work, working, job, jobs = عمل, وظيفة
+week, weeks = أسبوع, أسابيع
+weekly = أسبوعي
+month, months = شهر, أشهر
+monthly = شهري, شهرية
+year, years = سنة, سنوات, عام
+hour, hours = ساعة, ساعات
+daily = يومي, يومية
+date, deadline = تاريخ, موعد
+advance, beforehand, prior = مسبق, مسبقا
+first = أول, الأول
+last, final = آخر, أخير
+long, duration, period, length = مدة, فترة
+morning = صباحا, صباح
+evening, afternoon = مساء
+friday = الجمعة
+saturday = السبت
+sunday = الأحد
+thursday = الخميس
+
+# Pay and allowances
+salary, salaries, payroll = راتب, رواتب
+pay, paid, payment, payments, wage, wages = أجر, صرف, دفع, يصرف
+full = كامل, كاملة
+allowance, allowances, stipend = بدل
+housing, accommodation = سكن
+transport, transportation = نقل, مواصلات
+bonus = مكافأة
+gratuity = مكافأة نهاية الخدمة
+deduction, deducted = خصم, استقطاع
+overtime = عمل إضافي
+amount, rate, value = قيمة, مبلغ
+cash = نقدي, نقدا
+riyal, riyals, sar = ريال
+dirham, dirhams, aed = درهم
+payslip, payslips = قسيمة الراتب
+
+# Expenses
+expense, expenses, spending = مصروفات, مصاريف, نفقات
+claim, claims = مطالبة, مطالبات
+reimburse, reimbursed, reimbursement, refund, compensation = تعويض, استرداد, يعوض
+receipt, receipts, invoice, invoices, bill, bills = إيصال, إيصالات, فاتورة, فواتير
+submit, submitted, submission, file = تقديم, يقدم, رفع
+reject, rejected, rejection = رفض, يرفض
+budget = ميزانية
+cost, costs, price, fee, fees = تكلفة, سعر, رسوم
+
+# Travel
+travel, travelling, traveling, trip, trips, journey = سفر, رحلة, رحلات
+business = أعمال
+flight, flights, fly, airline = طيران, رحلة
+class = درجة
+economy = سياحية, اقتصادية
+ticket, tickets = تذكرة, تذاكر
+hotel, hotels = فندق, فنادق
+night, nightly, nights = ليلة, ليال
+limit, limits, cap, maximum, ceiling = حد, أقصى
+minimum = أدنى
+international, abroad, overseas, outside = دولية, دولي, خارج, الخارج
+domestic, local, inside, within = داخلية, داخل, محلية
+diem = يومي
+meal, meals, food = وجبة, وجبات, طعام
+taxi = سيارة أجرة
+car, cars, vehicle = سيارة, سيارات, مركبة
+personal, private = خاصة, شخصية, خاص
+rental, rent, hire = استئجار, تأجير
+kilometre, kilometres, kilometer, kilometers, km = كيلومتر
+mileage = المسافة
+parking = مواقف
+visa, visas = تأشيرة
+passport = جواز سفر
+insurance, insured = تأمين
+card, cards = بطاقة, بطاقات
+city, cities = مدينة, مدن
+country, countries = دولة, دول
+
+# Places
+riyadh = الرياض
+jeddah = جدة
+dammam = الدمام
+dubai = دبي
+abu, dhabi = أبوظبي
+saudi, ksa, kingdom = السعودية, المملكة
+emirates, uae = الإمارات
+gcc, gulf = الخليج
+
+# People and organisation
+employee, employees, staff, worker, workers = موظف, موظفة, موظفين, العاملين
+manager, managers, supervisor = مدير, المدير, مشرف
+direct, line = مباشر, المباشر
+head, director = مدير, رئيس
+department, departments, division = إدارة, قسم, أقسام
+ceo, chief, executive = الرئيس التنفيذي, تنفيذي
+finance, financial = مالية, المالية
+hr, personnel = الموارد البشرية, الموارد
+company, employer, organisation, organization = شركة, الشركة
+branch = فرع
+headquarters, hq, head-office = المقر الرئيسي, المقر
+office, offices = مكتب, مكاتب
+grade, level = درجة, مستوى
+contractor, contractors = متعاقد, مقاول
+
+# Process
+approve, approved, approval, approvals, authorise, authorize = موافقة, اعتماد, يوافق, معتمد
+request, requests, apply, application = طلب, طلبات
+notify, notice, inform, notification = إشعار, إبلاغ, إخطار
+report, reporting = تقرير, إبلاغ
+form, forms = نموذج, استمارة
+document, documents = وثيقة, مستند, مستندات
+policy, policies = سياسة, سياسات
+procedure, procedures = إجراء, إجراءات
+rule, rules, regulation, regulations = قاعدة, قواعد, نظام, لائحة
+version, edition, issued, issue = إصدار, الإصدار
+effective = سريان, ساري
+extend, extended, extension = تمديد, يمدد
+exceed, exceeds, exceeding, above = يتجاوز, تزيد, أكثر
+replace, replaced, replacement = استبدال, يستبدل
+breach, violation, misuse = مخالفة, سوء
+disciplinary, discipline = تأديبي, تأديبية
+review = مراجعة
+
+# Employment
+probation, probationary, trial = تجربة, التجربة
+contract, contracts = عقد, عقود
+resignation, resign = استقالة
+termination, terminate, terminated = إنهاء, انتهاء
+service = خدمة, الخدمة
+joining, joiner, joined, onboarding, start, starting = مباشرة, التحاق, بداية
+new = جديد
+continuous = متصلة, متصل
+dependents, dependants, children, child, family = أبناء, أطفال, أسرة, عائلة
+spouse, wife, husband = زوج, زوجة
+school, schools, tuition = مدرسة, مدارس, رسوم دراسية
+
+# Work arrangements
+home = منزل, المنزل, منزلي
+schedule, timetable = جدول
+core = أساسية, الأساسية
+attendance, attend = حضور
+flexible = مرن, مرنة
+
+# IT and security
+laptop, laptops, notebook, computer, computers, pc = حاسوب, حاسب, كمبيوتر, محمول
+device, devices, equipment, hardware = جهاز, أجهزة, معدات
+stolen, theft, steal = سرقة, سرق
+lost, loss, missing = فقدان, فقد, ضياع
+damaged, broken, faulty = تعطل, تالف, عطل
+internet, broadband = إنترنت
+network, networks = شبكة, شبكات
+wifi = واي فاي
+security, secure = أمن, أمان
+password, passwords = كلمة المرور
+email = البريد الإلكتروني, بريد
+lock, locked = قفل
+access = وصول, دخول
+support, helpdesk = دعم, الدعم الفني
+system, systems = نظام, أنظمة
+data, information = بيانات, معلومات
+badge = بطاقة دخول

@@ -10,13 +10,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from sanad.embeddings import Embedder
+import numpy as np
+import numpy.typing as npt
+
+from sanad.embeddings import Embedder, Vector
 from sanad.errors import DocumentNotFound
 from sanad.index import BM25, VectorIndex, reciprocal_rank_fusion
 from sanad.ingest.chunking import chunk_pages
 from sanad.ingest.loaders import detect_media_type, extract_pages
 from sanad.store import Document, Store, StoredChunk
-from sanad.text.analysis import analyze
+from sanad.text.analysis import analyze, answer_language
+from sanad.text.glossary import Glossary
 
 log = logging.getLogger(__name__)
 
@@ -58,9 +62,11 @@ class Corpus:
         chunk_words: int = 120,
         overlap_words: int = 30,
         max_pages: int = 500,
+        glossary: Glossary | None = None,
     ) -> None:
         data_dir.mkdir(parents=True, exist_ok=True)
         self._embedder = embedder
+        self._glossary = glossary
         self._chunk_words = chunk_words
         self._overlap_words = overlap_words
         self._max_pages = max_pages
@@ -70,6 +76,8 @@ class Corpus:
         self._chunks: dict[str, StoredChunk] = {}
         self._bm25 = BM25()
         self._vectors = self._load()
+        # Chunk languages aligned with the vector rows; rebuilt after changes.
+        self._languages: npt.NDArray[np.str_] | None = None
 
     @property
     def embedder_name(self) -> str:
@@ -161,6 +169,7 @@ class Corpus:
                 self._chunks[chunk.id] = chunk
                 self._bm25.add(chunk.id, groups)
             self._vectors.add([c.id for c in stored], vectors)
+            self._languages = None
             self._vectors.save(self._vectors_path, self._embedder.name)
         log.info(
             "ingested document",
@@ -186,6 +195,7 @@ class Corpus:
                 self._chunks.pop(key, None)
                 self._bm25.remove(key)
             self._vectors.remove(chunk_ids)
+            self._languages = None
             self._vectors.save(self._vectors_path, self._embedder.name)
         log.info("deleted document", extra={"document_id": document_id})
 
@@ -204,18 +214,30 @@ class Corpus:
     def search(
         self, query: str, *, k: int = 5, mode: SearchMode = "hybrid", candidates: int = 30
     ) -> list[Hit]:
-        groups = analyze(query)
+        if self._glossary is None:
+            groups, translations = analyze(query), []
+        else:
+            expansion = self._glossary.expand(query)
+            groups, translations = expansion.groups, expansion.translations
         vector = self._embedder.embed_query(query)
+        translated = self._embedder.embed_query(" ".join(translations)) if translations else None
         with self._lock:
+            similarity = self._similarity(vector, translated, answer_language(query))
             lexical: list[str] = []
             dense: list[str] = []
             if mode in ("hybrid", "bm25"):
                 lexical = [key for key, _ in self._bm25.search(groups, candidates)]
             if mode in ("hybrid", "dense"):
                 # A non-positive cosine means no shared features at all.
-                dense = [key for key, s in self._vectors.search(vector, candidates) if s > 0]
+                top = self._vectors.top(similarity, candidates)
+                dense = [key for key, s in top if s > 0]
             lexical_rank = {key: rank for rank, key in enumerate(lexical, start=1)}
             dense_rank = {key: rank for rank, key in enumerate(dense, start=1)}
+
+            def similarity_of(key: str) -> float:
+                row = self._vectors.row(key)
+                return 0.0 if row is None else float(similarity[row])
+
             return [
                 Hit(
                     chunk=self._chunks[key],
@@ -223,7 +245,27 @@ class Corpus:
                     bm25_rank=lexical_rank.get(key),
                     dense_rank=dense_rank.get(key),
                     coverage=self._bm25.coverage(key, groups),
-                    similarity=self._vectors.similarity(key, vector),
+                    similarity=similarity_of(key),
                 )
                 for key, score in reciprocal_rank_fusion(lexical, dense)[:k]
             ]
+
+    def _similarity(self, query: Vector, translated: Vector | None, language: str) -> Vector:
+        """Cosine similarity per chunk, comparing each chunk with the question
+        in the chunk's language: the question itself, or its glossary
+        translation. Mixed-language chunks take the better of the two.
+
+        Mixing both languages into one query vector instead lets the
+        translation's n-grams pull same-language questions towards chunks in
+        the other language.
+        """
+        scores = self._vectors.scores(query)
+        if translated is None:
+            return scores
+        other = self._vectors.scores(translated)
+        if self._languages is None:
+            self._languages = np.array([self._chunks[k].lang for k in self._vectors.keys])
+        same = self._languages == language
+        mixed = self._languages == "mixed"
+        chosen: Vector = np.where(same, scores, np.where(mixed, np.maximum(scores, other), other))
+        return chosen

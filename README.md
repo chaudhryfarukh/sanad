@@ -141,6 +141,7 @@ The ones you are most likely to change:
 |---|---|---|
 | `SANAD_ANSWERER` | `extractive` | `extractive` or `claude` |
 | `SANAD_EMBEDDER` | `hashing` | `hashing` (offline) or `st` (sentence-transformers) |
+| `SANAD_GLOSSARY` | built-in | A file of extra English-Arabic terms, or `off` |
 | `SANAD_MIN_EVIDENCE` | `0.4` | Decline below this evidence score |
 | `SANAD_TOP_K` | `5` | Passages given to the answerer |
 | `SANAD_MAX_UPLOAD_MB` | `20` | Upload size limit |

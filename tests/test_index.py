@@ -70,11 +70,20 @@ class TestBM25:
         misses_rare = index.coverage("target", analyze("company pension"))
         assert misses_rare < misses_common
 
-
     def test_readings_missing_from_the_corpus_do_not_change_coverage(self, bm25: BM25) -> None:
         query = analyze("hotel Riyadh Jeddah")
         with_alternatives = [(*group, "unseen-reading") for group in query]
         assert bm25.coverage("hotel", with_alternatives) == bm25.coverage("hotel", query)
+
+    def test_a_word_is_weighted_by_its_own_reading_when_the_corpus_has_it(self) -> None:
+        index = BM25()
+        for i in range(4):
+            index.add(f"ar{i}", analyze(f"إجازة سنوية رقم {i}"))
+        index.add("en", analyze("rare English mention of leave"))
+        # "leave" is rare only because little of the corpus is English; it
+        # must not make the Arabic word it translates look rare too.
+        translated = [("اجاز", "leave"), ("سنوي",)]
+        assert index.coverage("ar0", translated) == index.coverage("ar0", [("اجاز",), ("سنوي",)])
 
 
 class TestVectorIndex:
@@ -88,8 +97,9 @@ class TestVectorIndex:
             ["x", "y", "xy"], np.stack([self._unit(1, 0), self._unit(0, 1), self._unit(1, 1)])
         )
         assert [k for k, _ in index.search(self._unit(1, 0.1), k=3)] == ["x", "xy", "y"]
-        assert index.similarity("y", self._unit(0, 1)) == pytest.approx(1.0)
-        assert index.similarity("missing", self._unit(0, 1)) == 0.0
+        scores = index.scores(self._unit(0, 1))
+        assert scores[index.row("y")] == pytest.approx(1.0)
+        assert index.row("missing") is None
 
     def test_remove_and_re_add(self) -> None:
         index = VectorIndex(dim=2)
