@@ -77,6 +77,7 @@ _MIN_STEM = 3
 # more often than they carry a proclitic.
 _ARTICLES = ("بال", "كال", "لل", "ال")
 _CONJUNCTIONS = frozenset("وف")
+_PREPOSITIONS = frozenset("بلك")
 _PRONOUN_SUFFIXES = ("هما", "كما", "ها", "هم", "هن", "كم", "نا", "ني", "ه")
 # A final ي is either a nisba ending (سنوي, شهري) or "my" (راتبي, جهازي).
 # Documents mostly use the first and questions often the second, so ي is not
@@ -157,11 +158,12 @@ def _suffix_readings(word: str) -> list[str]:
 def stem_variants(word: str) -> tuple[str, ...]:
     """Light stems for a folded Arabic word, one per plausible reading.
 
-    Two affixes are ambiguous without a lexicon. A leading و or ف is the
-    conjunction "and"/"so" or the first root letter (وظيفة, فندق); a final ي
-    is a nisba ending or the possessive "my". Rather than guess, we return
-    every reading, most literal first, and let retrieval match any of them.
-    Followed by an article, a leading و/ف can only be a conjunction.
+    Some affixes are ambiguous without a lexicon. A leading و or ف is the
+    conjunction "and"/"so" or the first root letter (وظيفة, فندق); a leading
+    ب, ل or ك is a preposition (بأجر "with pay") or a root letter (كتاب); a
+    final ي is a nisba ending or the possessive "my". Rather than guess, we
+    return every reading, most literal first, and let retrieval match any of
+    them. Followed by an article, a leading و/ف can only be a conjunction.
     """
     if len(word) <= _MIN_STEM:
         return (word,)
@@ -172,6 +174,10 @@ def stem_variants(word: str) -> tuple[str, ...]:
             prefixes = [rest]
         else:
             prefixes.append(rest)
+    for p in list(prefixes):
+        # Preposition plus article (بال، لل، كال) is handled as an article.
+        if p[0] in _PREPOSITIONS and not p.startswith(_ARTICLES) and len(p) - 1 >= _MIN_STEM:
+            prefixes.append(p[1:])
     readings = [r for p in prefixes for r in _suffix_readings(p)]
     return tuple(dict.fromkeys(readings))
 
