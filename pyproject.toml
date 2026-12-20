@@ -49,6 +49,7 @@ ignore = [
     "RUF001",   # Arabic letters in strings are intentional
     "RUF002",
     "RUF003",
+    "N818",     # DocumentNotFound reads better than DocumentNotFoundError
     "SIM905",   # "a b c".split() is the readable way to write a word list
 ]
 
@@ -63,7 +64,7 @@ mypy_path = "src"
 files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["sentence_transformers", "docx", "docx.*"]
+module = ["sentence_transformers"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
