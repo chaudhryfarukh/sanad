@@ -148,6 +148,7 @@ The ones you are most likely to change:
 | `SANAD_MIN_EVIDENCE` | `0.4` | Decline below this evidence score |
 | `SANAD_TOP_K` | `5` | Passages given to the answerer |
 | `SANAD_MAX_UPLOAD_MB` | `20` | Upload size limit |
+| `SANAD_RATE_LIMIT_PER_MINUTE` | `60` | Questions, uploads and reindex calls per client address; `0` is off |
 | `SANAD_API_KEY` | unset | Require `Authorization: Bearer <key>` on document and question routes |
 | `SANAD_DATA_DIR` | `data` | SQLite database, vector matrix and uploaded files |
 
@@ -169,10 +170,13 @@ changes.
 
 Every error, including unknown routes and server faults, has one shape:
 `{"error": {"code", "message", "request_id"}}`. The request id is also in
-the `x-request-id` header and in the server log line for the request. 413 is for
-oversized uploads, 415 for unsupported or unreadable files, 422 for invalid
-input and empty documents, 404 for unknown ids, 409 when a document's upload
-was not kept (it was uploaded before v0.2) and 502 when the model call fails.
+the `x-request-id` header and in the server log line for the request. 401 is
+for a missing or wrong API key, 404 for unknown ids, 409 when a document's
+upload was not kept (it was uploaded before v0.2), 411 and 413 for question
+bodies of unknown length or over 32 KB, 413 for oversized uploads, 415 for
+unsupported or unreadable files, 422 for invalid input and empty documents,
+429 (with `Retry-After`) over the rate limit and 502 when the model call
+fails.
 
 ### Re-indexing
 

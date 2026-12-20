@@ -29,5 +29,11 @@ class Unauthorized(SanadError):
     """The server has an API key and the request did not carry it."""
 
 
+class RateLimited(SanadError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(f"too many requests; try again in {retry_after} s")
+        self.retry_after = retry_after
+
+
 class AnswerUnavailable(SanadError):
     """The answering backend failed; retrieval itself still works."""

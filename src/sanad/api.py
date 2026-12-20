@@ -36,10 +36,12 @@ from sanad.errors import (
     DocumentTooLarge,
     EmptyDocument,
     OriginalMissing,
+    RateLimited,
     SanadError,
     Unauthorized,
     UnsupportedDocument,
 )
+from sanad.limits import RateLimiter
 from sanad.qa import Answer, DoneEvent, Event, Source, SourcesEvent, TokenEvent, ask_stream
 from sanad.rerank import CrossEncoderReranker, ProximityReranker, Reranker
 from sanad.store import Document
@@ -53,6 +55,8 @@ _READ_CHUNK = 1024 * 1024
 # Multipart framing around the file; generous so honest uploads near the
 # limit are not rejected by the Content-Length pre-check.
 _MULTIPART_OVERHEAD = 64 * 1024
+# A question is at most 2,000 characters; this leaves room for JSON escaping.
+_MAX_JSON_BYTES = 32 * 1024
 
 _ERROR_STATUS: dict[type[SanadError], tuple[int, str]] = {
     UnsupportedDocument: (status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "unsupported_document"),
@@ -61,6 +65,7 @@ _ERROR_STATUS: dict[type[SanadError], tuple[int, str]] = {
     DocumentNotFound: (status.HTTP_404_NOT_FOUND, "not_found"),
     OriginalMissing: (status.HTTP_409_CONFLICT, "original_missing"),
     Unauthorized: (status.HTTP_401_UNAUTHORIZED, "unauthorized"),
+    RateLimited: (status.HTTP_429_TOO_MANY_REQUESTS, "rate_limited"),
     AnswerUnavailable: (status.HTTP_502_BAD_GATEWAY, "answer_unavailable"),
 }
 
@@ -273,18 +278,8 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             request_id = uuid.uuid4().hex[:16]
         request.state.request_id = request_id
         started = time.perf_counter()
-        if (
-            request.method == "POST"
-            and request.url.path == "/documents"
-            and _declared_length(request) > settings.max_upload_bytes + _MULTIPART_OVERHEAD
-        ):
-            # Reject before Starlette spools the body to disk.
-            return _error(
-                413,
-                "document_too_large",
-                f"uploads are limited to {settings.max_upload_mb} MB",
-                request,
-            )
+        if rejected := _check_size(request, settings):
+            return rejected
         response = await call_next(request)
         response.headers["x-request-id"] = request_id
         response.headers["x-content-type-options"] = "nosniff"
@@ -303,6 +298,9 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
     _add_error_handlers(app)
 
     protected = [Depends(_key_check(settings.api_key))]
+    # Applied after the key check, so requests without the key do not use
+    # up a client's allowance.
+    limited = [*protected, Depends(_rate_check(RateLimiter(settings.rate_limit_per_minute)))]
 
     def corpus_of(request: Request) -> Corpus:
         corpus: Corpus = request.app.state.corpus
@@ -336,7 +334,7 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
     def list_documents(request: Request) -> list[DocumentOut]:
         return [DocumentOut.of(d) for d in corpus_of(request).documents()]
 
-    @app.post("/documents", status_code=status.HTTP_201_CREATED, dependencies=protected)
+    @app.post("/documents", status_code=status.HTTP_201_CREATED, dependencies=limited)
     def upload(
         request: Request, response: Response, file: Annotated[UploadFile, File()]
     ) -> UploadOut:
@@ -354,13 +352,13 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
         corpus_of(request).delete(document_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    @app.post("/documents/{document_id}/reindex", dependencies=protected)
+    @app.post("/documents/{document_id}/reindex", dependencies=limited)
     def reindex_document(request: Request, document_id: str) -> DocumentOut:
         """Extract and index the document again from its kept upload, for
         example after an upgrade that improves a parser."""
         return DocumentOut.of(corpus_of(request).reindex(document_id))
 
-    @app.post("/ask", response_model=AnswerOut, dependencies=protected)
+    @app.post("/ask", response_model=AnswerOut, dependencies=limited)
     def ask(request: Request, body: AskIn) -> Response:
         events = ask_stream(
             corpus_of(request),
@@ -381,6 +379,29 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
         raise AssertionError("ask_stream ended without a DoneEvent")
 
     return app
+
+
+def _check_size(request: Request, settings: Settings) -> JSONResponse | None:
+    """Refuse oversized bodies from their declared length, before Starlette
+    reads them: uploads are spooled to disk, and JSON is parsed in memory.
+    Chunked uploads are capped while reading instead."""
+    if request.method != "POST":
+        return None
+    declared = _declared_length(request)
+    if (
+        request.url.path == "/documents"
+        and declared > settings.max_upload_bytes + _MULTIPART_OVERHEAD
+    ):
+        message = f"uploads are limited to {settings.max_upload_mb} MB"
+        return _error(413, "document_too_large", message, request)
+    if request.url.path != "/ask":
+        return None
+    if "content-length" not in request.headers:
+        return _error(411, "length_required", "send a Content-Length header", request)
+    if declared > _MAX_JSON_BYTES:
+        message = f"request bodies are limited to {_MAX_JSON_BYTES // 1024} KB"
+        return _error(413, "request_too_large", message, request)
+    return None
 
 
 def _declared_length(request: Request) -> int:
@@ -436,6 +457,8 @@ def _add_error_handlers(app: FastAPI) -> None:
         response = _error(code, name, str(exc), request)
         if isinstance(exc, Unauthorized):
             response.headers["www-authenticate"] = "Bearer"
+        if isinstance(exc, RateLimited):
+            response.headers["retry-after"] = str(exc.retry_after)
         return response
 
     @app.exception_handler(RequestValidationError)
@@ -475,6 +498,17 @@ def _key_check(api_key: str) -> Callable[[HTTPAuthorizationCredentials | None], 
             raise Unauthorized("missing or wrong API key")
 
     return require_key
+
+
+def _rate_check(limiter: RateLimiter) -> Callable[[Request], None]:
+    def limit(request: Request) -> None:
+        # Behind a reverse proxy this is the proxy's address unless uvicorn
+        # trusts its forwarding headers (FORWARDED_ALLOW_IPS).
+        client = request.client.host if request.client else "unknown"
+        if wait := limiter.acquire(client):
+            raise RateLimited(wait)
+
+    return limit
 
 
 _HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
