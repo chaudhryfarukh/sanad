@@ -49,6 +49,7 @@ ignore = [
     "RUF001",   # Arabic letters in strings are intentional
     "RUF002",
     "RUF003",
+    "SIM905",   # "a b c".split() is the readable way to write a word list
 ]
 
 [tool.ruff.lint.per-file-ignores]
