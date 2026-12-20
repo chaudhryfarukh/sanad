@@ -39,6 +39,7 @@ class _Sentence:
     text: str
     page: int
     words: int
+    starts_block: bool
 
 
 def chunk_id(document_id: str, ordinal: int, text: str) -> str:
@@ -78,7 +79,12 @@ def chunk_pages(
         nonlocal current, count
         if not current:
             return
-        text = " ".join(s.text for s in current)
+        # Blocks (paragraphs, list items) stay on their own lines so a list
+        # does not read back as one run-on sentence.
+        text = "".join(
+            ("\n" if s.starts_block else " ") + s.text if i else s.text
+            for i, s in enumerate(current)
+        )
         ordinal = len(chunks)
         chunks.append(
             Chunk(
@@ -109,13 +115,15 @@ def chunk_pages(
                 level, title = found
                 headings = [h for h in headings if h[0] < level] + [(level, title)]
                 continue
+            starts_block = True
             for raw in split_sentences(block):
                 for piece in split_long(raw, max_words):
                     words = len(piece.split())
                     if current and count + words > max_words:
                         flush(keep_overlap=True)
-                    current.append(_Sentence(piece, page.number, words))
+                    current.append(_Sentence(piece, page.number, words, starts_block))
                     count += words
+                    starts_block = False
     flush(keep_overlap=False)
     return chunks
 

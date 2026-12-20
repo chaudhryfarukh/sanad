@@ -57,5 +57,33 @@ class TestExtractive:
         answer = self._answer("How long is annual leave?", [AR_PASSAGE])
         assert answer.startswith("The relevant passage is in Arabic: يستحق")
 
+    def test_rare_terms_outweigh_repeated_ones(self) -> None:
+        passage = Passage(
+            number=1,
+            text="Book hotels early. Hotels are booked centrally.\nThe Dubai hotel cap is AED 950.",
+            filename="travel.md",
+            section=None,
+            page_start=1,
+            page_end=1,
+            lang="en",
+        )
+        answer = "".join(
+            ExtractiveAnswerer(max_sentences=1).stream("hotel cap Dubai", [passage], "en")
+        )
+        assert answer == "The Dubai hotel cap is AED 950. [1]"
+
+    def test_a_list_lead_in_brings_its_matching_item(self) -> None:
+        passage = Passage(
+            number=1,
+            text="The nightly limits are:\nRiyadh: SAR 900\nDubai: AED 950\nOther: USD 250",
+            filename="travel.md",
+            section=None,
+            page_start=1,
+            page_end=1,
+            lang="en",
+        )
+        answer = self._answer("What is the nightly limit in Dubai?", [passage])
+        assert answer == "The nightly limits are: [1] Dubai: AED 950 [1]"
+
     def test_declines_without_passages(self) -> None:
         assert self._answer("anything", []) == DECLINE_MESSAGES["en"]
