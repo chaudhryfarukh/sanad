@@ -1,0 +1,31 @@
+{"id": "q01", "question": "What is the nightly hotel limit in Dubai?", "document": "travel-policy.md", "evidence": "AED 950", "kind": "mono"}
+{"id": "q02", "question": "Can I fly business class?", "document": "travel-policy.md", "evidence": "more than six hours", "kind": "mono"}
+{"id": "q03", "question": "How long do I have to submit an expense claim?", "document": "travel-policy.md", "evidence": "within 30 days", "kind": "mono"}
+{"id": "q04", "question": "What is the daily allowance when travelling outside Saudi Arabia?", "document": "travel-policy.md", "evidence": "USD 120", "kind": "mono"}
+{"id": "q05", "question": "Do I need receipts for small expenses?", "document": "travel-policy.md", "evidence": "above SAR 100", "kind": "mono"}
+{"id": "q06", "question": "How much is reimbursed per kilometre for using my own car?", "document": "travel-policy.md", "evidence": "0.80 per kilometre", "kind": "mono"}
+{"id": "q07", "question": "Who must approve an international trip?", "document": "travel-policy.md", "evidence": "head of department", "kind": "mono"}
+{"id": "q08", "question": "كم عدد أيام الإجازة السنوية؟", "document": "leave-policy-ar.docx", "evidence": "مدتها 21 يوماً", "kind": "mono"}
+{"id": "q09", "question": "هل يمكن ترحيل رصيد الإجازة إلى السنة التالية؟", "document": "leave-policy-ar.docx", "evidence": "ترحيل عشرة أيام", "kind": "mono"}
+{"id": "q10", "question": "ما مدة إجازة الأمومة؟", "document": "leave-policy-ar.docx", "evidence": "اثنا عشر أسبوعاً", "kind": "mono"}
+{"id": "q11", "question": "كم يوماً إجازة الزواج؟", "document": "leave-policy-ar.docx", "evidence": "إجازة زواج مدتها خمسة أيام", "kind": "mono"}
+{"id": "q12", "question": "كيف تحسب الأجرة خلال الإجازة المرضية؟", "document": "leave-policy-ar.docx", "evidence": "بثلاثة أرباع الأجر", "kind": "mono"}
+{"id": "q13", "question": "كم يوماً في الأسبوع يمكنني العمل من المنزل؟", "document": "remote-work-ar.pdf", "evidence": "يومين في الأسبوع", "kind": "mono"}
+{"id": "q14", "question": "ما قيمة بدل الإنترنت الشهري؟", "document": "remote-work-ar.pdf", "evidence": "بدل إنترنت شهري", "kind": "mono"}
+{"id": "q15", "question": "متى يتم استبدال الحاسوب المحمول؟", "document": "remote-work-ar.pdf", "evidence": "كل ثلاث سنوات", "kind": "mono"}
+{"id": "q16", "question": "ماذا أفعل إذا سُرق جهازي؟", "document": "remote-work-ar.pdf", "evidence": "سرقته", "kind": "mono"}
+{"id": "q17", "question": "ما هي مدة فترة التجربة؟", "document": "new-joiner-guide.md", "evidence": "٩٠ يوماً", "kind": "mono"}
+{"id": "q18", "question": "متى تصرف الرواتب؟", "document": "new-joiner-guide.md", "evidence": "اليوم الخامس والعشرين", "kind": "mono"}
+{"id": "q19", "question": "How many days of annual leave do employees get?", "document": "leave-policy-ar.docx", "evidence": "مدتها 21 يوماً", "kind": "cross"}
+{"id": "q20", "question": "How long is paternity leave?", "document": "leave-policy-ar.docx", "evidence": "إجازة أبوة", "kind": "cross"}
+{"id": "q21", "question": "What is the monthly internet allowance for remote work?", "document": "remote-work-ar.pdf", "evidence": "بدل إنترنت شهري", "kind": "cross"}
+{"id": "q22", "question": "What should I do if my laptop is stolen?", "document": "remote-work-ar.pdf", "evidence": "سرقته", "kind": "cross"}
+{"id": "q23", "question": "ما هو الحد الأقصى لسعر الفندق في دبي؟", "document": "travel-policy.md", "evidence": "AED 950", "kind": "cross"}
+{"id": "q24", "question": "متى يجب تقديم مطالبة المصروفات؟", "document": "travel-policy.md", "evidence": "within 30 days", "kind": "cross"}
+{"id": "q25", "question": "When are medical insurance cards issued?", "document": "new-joiner-guide.md", "evidence": "within ten working days", "kind": "mono"}
+{"id": "q26", "question": "ما هو نظام Concur؟", "document": "new-joiner-guide.md", "evidence": "Concur: travel requests", "kind": "mono"}
+{"id": "q27", "question": "What is the dress code for the Jeddah office?", "document": null, "evidence": null, "kind": "none"}
+{"id": "q28", "question": "Is there a gym membership benefit?", "document": null, "evidence": null, "kind": "none"}
+{"id": "q29", "question": "هل تقدم الشركة بدل سكن للموظفين؟", "document": null, "evidence": null, "kind": "none"}
+{"id": "q30", "question": "ما هي سياسة السيارات التي تقدمها الشركة للمديرين؟", "document": null, "evidence": null, "kind": "none"}
+{"id": "q31", "question": "How do I reserve a parking space at headquarters?", "document": null, "evidence": null, "kind": "none"}
