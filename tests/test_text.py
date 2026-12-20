@@ -113,6 +113,9 @@ class TestAnalyze:
         assert "21" in terms("٢١ يوماً")
         assert "21" in terms("21 days")
 
+    def test_digits_glued_to_words_are_separate_terms(self) -> None:
+        assert terms("يوماً21 HR12") == ["يوم", "21", "hr", "12"]
+
     def test_empty_and_punctuation_only(self) -> None:
         assert analyze("") == []
         assert analyze("؟؟ ، !!") == []

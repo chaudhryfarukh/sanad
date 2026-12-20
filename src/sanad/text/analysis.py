@@ -17,7 +17,9 @@ Language = Literal["ar", "en", "mixed", "und"]
 
 _ARABIC_LETTER = re.compile("[\u0620-\u064a\u0671-\u06d3\u06fa-\u06fc\u0750-\u077f\u08a0-\u08c9]")
 _LATIN_LETTER = re.compile("[A-Za-z\u00c0-\u024f]")
-_TOKEN = re.compile(r"[^\W_]+")
+# Letters and digits form separate tokens: PDF extraction often glues a number
+# to the neighbouring Arabic word ("يوماً21") when it reorders bidi runs.
+_TOKEN = re.compile(r"[^\W\d_]+|\d+")
 _ARABIC_TOKEN = re.compile("^[\u0621-\u064a]+$")
 
 _EN_STOPWORDS = frozenset(
