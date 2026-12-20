@@ -26,7 +26,12 @@ on three things:
 - **Arabic retrieval that works without a GPU.** Normalisation (diacritics,
   tatweel, alef/hamza forms, ى/ي, ة/ه, Arabic-Indic digits), light stemming for
   the clitics that break exact matching (و، ف، ال، ب، ل، ك and pronoun
-  suffixes), and sentence splitting on ؟ ، ؛.
+  suffixes), sentence splitting on ؟ ، ؛, and repair of the right-to-left
+  ordering that PDF text extraction scrambles.
+- **Questions in one language, answers from the other.** An English question
+  finds the Arabic clause that answers it, offline, through a bilingual
+  glossary of HR, finance and IT terms; Claude can translate what the
+  glossary does not cover.
 - **Citations you can check.** Each answer cites numbered passages with file,
   page and section. Citations to passages that were not provided are stripped
   and reported.
@@ -44,11 +49,13 @@ flowchart LR
     chunk --> emb[Embedder] --> vec[(vectors.npz)]
   end
   subgraph ask [Ask]
-    q[Question] --> bm25[BM25 over<br/>Arabic light stems]
-    q --> dense[Dense cosine]
-    bm25 --> rrf[Reciprocal rank fusion]
+    q[Question] --> expand[Glossary expansion,<br/>optional Claude translation]
+    expand --> bm25[BM25 over<br/>Arabic light stems]
+    expand --> dense[Dense cosine in<br/>each chunk's language]
+    bm25 --> rrf[Weighted rank fusion]
     dense --> rrf
-    rrf --> gate{evidence above<br/>threshold?}
+    rrf --> rerank[Optional re-ranker]
+    rerank --> gate{evidence above<br/>threshold?}
     gate -- no --> decline[Decline]
     gate -- yes --> llm[Answerer<br/>Claude or extractive]
     llm --> check[Citation check]
@@ -62,13 +69,18 @@ flowchart LR
 |---|---|
 | `text/arabic.py` | Folding, light stemming with alternative readings, stopwords |
 | `text/analysis.py` | Tokenisation, language detection, block and sentence splitting |
-| `ingest/` | Page extraction (pypdf, python-docx) and sentence-aware chunking |
-| `index.py` | BM25, exact cosine index, reciprocal rank fusion |
+| `text/glossary.py` | English-Arabic term map and query expansion (`glossary.txt`) |
+| `ingest/` | Page extraction (pypdf, python-docx), right-to-left repair (`bidi.py`), sentence-aware chunking |
+| `index.py` | BM25, exact cosine index, weighted reciprocal rank fusion |
+| `rerank.py` | Re-ranker protocol, proximity and cross-encoder re-rankers |
+| `translate.py` | Optional query translation with Claude |
 | `store.py` | SQLite schema, migrations, transactional writes |
-| `corpus.py` | Idempotent ingest, startup reconciliation, hybrid search |
+| `corpus.py` | Idempotent ingest, reindexing, startup reconciliation, hybrid search |
 | `answering/` | Answerer protocol, Claude and extractive answerers, citation check |
 | `qa.py` | The ask pipeline: retrieve, gate, answer, verify |
-| `api.py` | FastAPI app, upload limits, SSE streaming, error envelope |
+| `limits.py` | Per-client rate limiting |
+| `api.py` | FastAPI app, API key, size and rate limits, SSE streaming, error envelope |
+| `__main__.py` | `sanad serve` and `sanad reindex` |
 
 ## Quickstart
 
@@ -105,7 +117,9 @@ curl -s localhost:8000/ask -H 'content-type: application/json' \
 ```
 
 (Output trimmed; the default offline answerer quotes sentences rather than
-writing prose.)
+writing prose.) Asked in English, "How many days of marriage leave do I
+get?", the same clause comes back first, introduced with "The relevant
+passage is in Arabic:".
 
 ### Answering with Claude
 
@@ -157,6 +171,18 @@ For a multilingual neural embedder, `uv sync --extra st` and set
 start). Existing chunks are re-embedded automatically when the embedder
 changes.
 
+Company vocabulary (product names, internal system names, department
+names) can be added to the glossary in a file of the same format as
+[`glossary.txt`](src/sanad/text/glossary.txt), one entry per line with
+synonyms separated by commas. Single words match in both directions; a
+multi-word translation only reaches the embedder.
+
+```text
+# terms.txt, used with SANAD_GLOSSARY=terms.txt
+gym, fitness = نادي, لياقة
+canteen, cafeteria = مقصف, كافتيريا
+```
+
 ## API
 
 | Method | Path | |
@@ -194,76 +220,117 @@ the server re-embeds at startup.
 
 ## Evaluation
 
-`scripts/eval_retrieval.py` indexes `eval/corpus` and runs 31 labelled
+`scripts/eval_retrieval.py` indexes `eval/corpus` and runs 54 labelled
 questions against it. The corpus is four policies of a fictional company,
 written for this project in the style of real Gulf HR and finance documents
 (document numbers, numbered clauses, approval chains, SAR and AED amounts):
 an English travel and expenses policy (Markdown), an Arabic leave policy
 (DOCX), an Arabic remote-work policy (PDF) and a mixed Arabic and English new
-joiner guide, 31 chunks in all. Of the questions, 20 are answered by a
-document in the same language, 6 are cross-lingual and 5 are not answered by
-the documents. A hit is a retrieved chunk from the labelled document that
-contains the labelled evidence phrase.
+joiner guide, 31 chunks in all. Of the questions, 25 are answered by a
+document in the same language (15 Arabic, 10 English), 19 are cross-lingual
+(an English question answered by an Arabic clause, or the reverse) and 10 are
+not answered by the documents. A hit is a retrieved chunk from the labelled
+document that contains the labelled evidence phrase; the script stops if a
+label's phrase is in no chunk, so a typo cannot pass as a retrieval miss.
 
-Measured with the default hashing embedder on an x86_64 container (4 vCPU
-Xeon 2.30 GHz), Python 3.13; median search latency under 1 ms. No model is
-involved in retrieval, so `make eval` reproduces these numbers exactly.
+Measured with the default settings (hashing embedder, built-in glossary,
+dense weight 0.5, no re-ranker) on an x86_64 container, Python 3.13; median
+search latency under 1 ms. No model is involved, so `make eval` reproduces
+these numbers exactly. The v0.1 column is the v0.1.0 code run on the same 54
+questions.
 
-**Same-language questions (n=20)**
+**Hybrid retrieval, v0.1 → v0.2**
 
-| Retrieval | hit@1 | hit@3 | hit@5 | MRR@10 |
+| Questions | hit@1 | hit@3 | hit@5 | MRR@10 |
 |---|---:|---:|---:|---:|
-| BM25 | 1.00 | 1.00 | 1.00 | 1.00 |
-| Dense (hashed n-grams) | 0.85 | 0.90 | 0.95 | 0.89 |
-| Hybrid (RRF) | 0.85 | 1.00 | 1.00 | 0.93 |
+| Same-language, Arabic (15) | 0.73 → 0.87 | 1.00 → 0.93 | 1.00 → 1.00 | 0.87 → 0.91 |
+| Same-language, English (10) | 1.00 → 1.00 | 1.00 → 1.00 | 1.00 → 1.00 | 1.00 → 1.00 |
+| Cross-lingual (19) | 0.05 → 0.89 | 0.11 → 1.00 | 0.11 → 1.00 | 0.09 → 0.94 |
+| All answerable (44) | 0.50 → 0.91 | 0.61 → 0.98 | 0.61 → 1.00 | 0.56 → 0.94 |
 
-**Cross-lingual questions (n=6)**
+**v0.2 by retriever** (hit@1 / hit@3 / MRR@10)
 
-| Retrieval | hit@1 | hit@3 | hit@5 | MRR@10 |
+| Retrieval | Arabic (15) | English (10) | Cross-lingual (19) | All (44) |
 |---|---:|---:|---:|---:|
-| BM25 | 0.00 | 0.00 | 0.00 | 0.00 |
-| Dense (hashed n-grams) | 0.00 | 0.00 | 0.00 | 0.00 |
-| Hybrid (RRF) | 0.00 | 0.00 | 0.00 | 0.00 |
+| BM25 | 0.87 / 1.00 / 0.92 | 1.00 / 1.00 / 1.00 | 0.95 / 1.00 / 0.97 | 0.93 / 1.00 / 0.96 |
+| Dense (hashed n-grams) | 0.60 / 0.80 / 0.71 | 1.00 / 1.00 / 1.00 | 0.68 / 0.89 / 0.79 | 0.73 / 0.89 / 0.81 |
+| Hybrid | 0.87 / 0.93 / 0.91 | 1.00 / 1.00 / 1.00 | 0.89 / 1.00 / 0.94 | 0.91 / 0.98 / 0.94 |
+| Hybrid + proximity re-ranker | 0.87 / 1.00 / 0.92 | 1.00 / 1.00 / 1.00 | 0.89 / 1.00 / 0.94 | 0.91 / 1.00 / 0.95 |
+
+Turning single changes off on top of v0.2 (hybrid hit@1):
+
+| Run | Arabic | Cross-lingual | All |
+|---|---:|---:|---:|
+| v0.2 defaults | 0.87 | 0.89 | 0.91 |
+| `--no-glossary` | 0.87 | 0.05 | 0.55 |
+| `--dense-weight 1` (v0.1's equal fusion) | 0.73 | 0.79 | 0.82 |
 
 **Decline threshold.** Questions declined before any answerer runs, for the
-hybrid top 5:
+hybrid top 5, v0.1 → v0.2:
 
 | `min_evidence` | unanswerable | same-language | cross-lingual |
 |---:|---:|---:|---:|
-| 0.30 | 4/5 | 0/20 | 5/6 |
-| 0.35 | 5/5 | 0/20 | 5/6 |
-| **0.40** | **5/5** | **1/20** | 5/6 |
-| 0.45 | 5/5 | 2/20 | 6/6 |
-| 0.50 | 5/5 | 3/20 | 6/6 |
+| 0.30 | 8/10 → 7/10 | 0/25 → 0/25 | 13/19 → 0/19 |
+| 0.35 | 9/10 → 7/10 | 0/25 → 0/25 | 15/19 → 0/19 |
+| **0.40** | **9/10 → 8/10** | **1/25 → 0/25** | **17/19 → 1/19** |
+| 0.45 | 9/10 → 8/10 | 2/25 → 0/25 | 19/19 → 3/19 |
+| 0.50 | 9/10 → 9/10 | 3/25 → 3/25 | 19/19 → 5/19 |
+
+**Answers.** Answerable questions whose extractive answer cites at least one
+passage holding the evidence (new in v0.2, so there is no v0.1 figure):
+15/15 Arabic, 10/10 English, 17/19 cross-lingual, 42/44 in all. Before the
+extractive answerer used the glossary it was 8/19 cross-lingual, and with
+`--no-glossary` (retrieval and answers) it is 1/19.
 
 What these numbers say:
 
-- On a small, well-structured corpus, BM25 over normalised and stemmed Arabic
-  finds every same-language answer at rank 1. The offline dense side is
-  weaker: on three short Arabic questions it ranks the wrong clause of the
-  leave policy first, and fusion carries that into the hybrid ranking, where
-  the right chunk lands at rank 2. The
-  answerer reads the top 5, where hybrid and BM25 are both at 1.00. The
-  hybrid default is there for paraphrase and for a real multilingual
-  embedder, which this run does not measure.
-- The offline embedder shares no vocabulary across scripts, so cross-lingual
-  questions are not answered. Five of the six are declined; the sixth ("What
-  should I do if my laptop is stolen?") clears the threshold on a loosely
-  related English passage, and the extractive answerer quotes that passage,
-  which does not answer the question.
-- 0.35 does slightly better than the 0.4 default on this set. The default is
-  kept at the more conservative value because declining costs less than a
-  wrong answer about pay or leave; either way it is a starting point to
-  recalibrate on your own documents, not a calibrated value.
-- The sentence-transformers embedder was not evaluated because the build
-  environment has no model downloads.
+- Cross-lingual questions now work offline, and almost all of it is the
+  glossary: without it, cross-lingual hit@1 is 0.05. The glossary and the
+  questions were written by the same person for this corpus, so expect less
+  on other documents; vocabulary the glossary lacks still fails, which is
+  what the optional Claude translation is for. That path has not been
+  measured, because the build environment has no API key.
+- The v0.1 regression where hybrid ranked short Arabic questions below BM25
+  alone is gone at hit@1 (0.73 → 0.87), from weighting the embedding ranking
+  at half of BM25. With the hashing embedder BM25 alone is still as good or
+  better everywhere on this set; hybrid stays the default for paraphrase and
+  for a neural embedder, neither of which this set measures.
+- Arabic hybrid hit@3 fell from 1.00 to 0.93, and BM25 hit@1 from 1.00 to
+  0.87. Both come from the remote-work PDF: v0.1 indexed its mixed Arabic and
+  Latin lines with the runs in the wrong order, the repaired text chunks
+  differently, and two questions (q13, q47) no longer find their clause
+  first because a neighbouring chunk shares their words; q13 is at rank 5
+  in hybrid. The proximity re-ranker brings hit@3 back to 1.00 but is off by
+  default: one question is too little evidence.
+- Two of the ten unanswerable questions are answered at the default
+  threshold, against one in v0.1. q53 (overtime pay, in Arabic) was already
+  missed. q30 (company cars for managers) now retrieves the travel policy's
+  clause on car rental and personal cars, which shares "car" and "company"
+  through the glossary. The gain on cross-lingual questions, from 17 of 19
+  declined to 1, outweighs it, and 0.50 would decline 3 same-language
+  questions, so the default stays at 0.4; recalibrate on your own documents.
+- The sentence-transformers embedder and the cross-encoder re-ranker were not
+  evaluated because the build environment has no model downloads.
 
 ## Design notes
 
-- **Hybrid retrieval with rank fusion.** BM25 carries exact terms (amounts,
-  system names, Arabic stems); the dense side catches paraphrase and spelling
-  variation. Reciprocal rank fusion (k=60) combines rankings without
-  calibrating two unrelated score scales.
+- **Hybrid retrieval with weighted rank fusion.** BM25 carries exact terms
+  (amounts, system names, Arabic stems); the dense side catches paraphrase
+  and spelling variation. Reciprocal rank fusion (k=60) combines rankings
+  without calibrating two unrelated score scales. The embedding ranking
+  counts half as much as BM25's (`SANAD_DENSE_WEIGHT`): at equal weight the
+  offline embedder's weaker ranking pulled its own picks above BM25's first
+  hit on short Arabic questions.
+- **Cross-lingual search through the glossary, not the embedder.** A hashed
+  n-gram embedder shares no features between scripts. Instead each query
+  word's glossary translations join its group of alternative readings, so
+  BM25 scores a word by its best reading in either language and the
+  evidence score counts it once. Each translation is credited to one query
+  word, and multi-word translations only feed the embedder, so "overtime"
+  does not match every passage that mentions work. On the dense side, each
+  chunk is compared with the question in the chunk's language: the question
+  itself, or its translation. Mixing both into one query vector cut
+  same-language Arabic dense hit@1 from 0.73 to 0.27 in testing.
 - **Alternative readings instead of a stemmer guess.** Arabic clitics are
   ambiguous without a lexicon: the و in وظيفة is a root letter, in وبدل it is
   "and". Each token keeps every plausible stem as a group, and BM25 counts the
@@ -273,8 +340,26 @@ What these numbers say:
 - **Evidence gate before generation.** The evidence score is the larger of
   IDF-weighted term coverage and cosine similarity for the best passage.
   Weighting by IDF stops questions made of common words ("policy",
-  "employees") from looking well supported. Declining is cheaper and safer
-  than asking a model to refuse.
+  "employees") from looking well supported. A word's weight comes from the
+  first of its readings the corpus contains, so an English translation that
+  is rare only because little of the corpus is English does not make the
+  Arabic word look rare. Declining is cheaper and safer than asking a model
+  to refuse.
+- **Repairing PDF text order instead of replacing the extractor.** pypdf
+  reverses each right-to-left run it reads and keeps the runs in stream
+  order. PDFs written in visual order (Chromium, for one) come out with the
+  runs of a mixed line in reverse; PDFs written in logical order come out
+  with each Arabic word spelled backwards. `ingest/bidi.py` detects each
+  case from signals that are reliable in Arabic text (ة and ى only end
+  words, ال only starts them; a number or Latin word glued to the end of an
+  Arabic word) and repairs a page only when the reversed pattern outnumbers
+  the normal one. pdfminer.six was tried and returns this corpus's PDF in
+  full visual order.
+- **Re-ranking as a separate, optional stage.** A re-ranker sees the top 20
+  fused candidates and the question together. The offline one prefers
+  passages where the question's words occur within 30 words of each other,
+  fused with the incoming order rather than replacing it. A cross-encoder
+  plugs into the same protocol.
 - **Citations are verified, not trusted.** The prompt asks for `[n]` markers
   only from the numbered sources. Afterwards, Arabic-Indic digits and grouped
   forms (`[1، 3]`) are normalised, unknown numbers are removed with a warning,
@@ -282,7 +367,9 @@ What these numbers say:
 - **Content-addressed storage.** A document id is a hash of its bytes and
   chunk ids hash the document, position and text, so re-uploading is a no-op
   and the vector file can be reconciled against SQLite on startup (stale
-  vectors dropped, missing ones embedded).
+  vectors dropped, missing ones embedded). Uploads are kept, so `reindex`
+  can apply a parser fix to documents already in the library; it swaps a
+  document's chunks in one transaction and one index update.
 - **SQLite plus a NumPy matrix.** At the scale of a team's policy library
   (thousands of chunks) exact cosine search is sub-millisecond and needs no
   extra service. SQLite is the source of truth; the matrix is rebuilt from it
@@ -298,35 +385,46 @@ What these numbers say:
 
 ## Known limitations
 
-- **Arabic PDF text extraction depends on how the PDF was made.** pypdf
-  returns Arabic in logical order for many generators, but numbers and Latin
-  words inside Arabic lines can land at the wrong position, and some fonts come
-  out in visual (reversed) order. The sample PDF shows the first problem in a
-  few sentences. Scanned PDFs need OCR, which is not included.
-- **No cross-lingual retrieval offline.** The hashing embedder cannot match an
-  English question to an Arabic passage. The sentence-transformers option is
-  wired in but untested in CI.
+- **Arabic PDF repair is a heuristic.** It handles the two orderings pypdf
+  produces for the PDFs tested here (one made by Chromium in visual order,
+  one in logical order), and leaves a page alone when the reversed pattern
+  is not clearly there. Other generators may scramble text in ways it does not
+  detect. Scanned PDFs need OCR, which is not included. Documents uploaded
+  before v0.2 were indexed without the repair and without keeping the
+  upload, so they must be uploaded again to benefit.
+- **Offline cross-lingual search is only as good as the glossary.** The
+  built-in one has 581 terms for HR, payroll, travel, expenses and IT. Words
+  outside it do not cross languages unless Claude translation is on
+  (`SANAD_QUERY_TRANSLATOR=claude`), and its effect has not been measured.
+  Company-specific terms can be added with `SANAD_GLOSSARY`.
 - **Light stemming, not morphology.** Irregular forms beyond the broken-plural
   table and weak-root verbs will miss. English uses a plural-only S-stemmer.
 - **Single process.** The corpus lives in one process with an in-memory
-  index; run one worker per data directory. Each upload rewrites the vector
-  file, which is fine for thousands of chunks and slow for millions.
-- **The Claude path is tested against recorded responses only.** Streaming,
-  refusal, error and citation handling are covered with a mock HTTP
-  transport; no live model call was made while building this. Whether the
-  system prompt clears the model's minimum cacheable length has not been
-  checked against the API; `cache_read_input_tokens` in the logs will show it.
-- **The decline threshold was tuned on 31 questions.** Recalibrate it with
-  `scripts/eval_retrieval.py` on your own documents, and again after switching
-  embedders.
+  index, and so do the rate limiter's counters; run one worker per data
+  directory, and stop the server before `sanad reindex`. Each upload
+  rewrites the vector file, which is fine for thousands of chunks and slow
+  for millions. Behind a reverse proxy the rate limit applies to the proxy's
+  address unless uvicorn trusts its forwarding headers.
+- **The Claude paths are tested against recorded responses only.** Streaming,
+  refusal, error and citation handling for answers, and the translation
+  request and its failure modes, are covered with a mock HTTP transport; no
+  live model call was made while building this. Whether the system prompts
+  clear the model's minimum cacheable length has not been checked against
+  the API; `cache_read_input_tokens` in the logs will show it.
+- **One API key, no users.** `SANAD_API_KEY` gates the document and question
+  routes as a whole; there are no per-user permissions or collections.
+- **The decline threshold and the fusion weight were tuned on 54
+  questions** written alongside the glossary. Recalibrate both with
+  `scripts/eval_retrieval.py` on your own documents, and again after
+  switching embedders.
 
 ## Roadmap
 
-- OCR fallback for scanned PDFs, and a layout-aware extractor for Arabic PDFs
-- Evaluate the multilingual embedder and a cross-encoder reranker on the
-  cross-lingual set
-- Answer-level evaluation (citation precision, faithfulness) alongside
-  retrieval metrics
+- OCR fallback for scanned PDFs
+- Measure the multilingual embedder, the cross-encoder re-ranker and Claude
+  query translation on the cross-lingual set
+- Answer faithfulness checks for generated answers, beyond whether they cite
+  a passage that holds the evidence
 - Per-collection access control and an audit log of questions and sources
 
 ## Development
