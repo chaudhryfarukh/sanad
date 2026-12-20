@@ -84,14 +84,15 @@ class ExtractiveAnswerer:
         ranked = sorted(candidates, key=lambda c: -c.score)
         best: list[_Candidate] = []
         for candidate in ranked:
-            if len(best) == self._max_sentences:
+            if len(best) >= self._max_sentences:
                 break
             if candidate in best:
                 continue
             best.append(candidate)
-            if candidate.text.endswith(":") and len(best) < self._max_sentences:
-                # A lead-in ("The limits are:") answers nothing on its own;
-                # take the best-matching line that follows it.
+            if candidate.text.endswith(":"):
+                # A lead-in ("The limits are:") answers nothing on its own, so
+                # it always brings the best-matching line after it, even if
+                # that goes one over the sentence budget.
                 follower = next(
                     (
                         c
