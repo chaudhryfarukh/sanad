@@ -2,8 +2,9 @@
 
 Reports hit@k and MRR for BM25 only, dense only and hybrid (RRF) retrieval,
 split into same-language questions (Arabic and English separately) and
-cross-lingual ones, and sweeps the decline threshold against the unanswerable
-questions. Prints Markdown tables.
+cross-lingual ones, sweeps the decline threshold against the unanswerable
+questions, and checks whether the offline extractive answerer cites a passage
+that holds the answer. Prints Markdown tables.
 
     uv run python scripts/eval_retrieval.py
     uv run python scripts/eval_retrieval.py --embedder st   # needs sanad[st]
@@ -21,9 +22,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from sanad.api import build_embedder, build_reranker
+from sanad.answering.base import Answerer
+from sanad.api import build_answerer, build_embedder, build_reranker
 from sanad.config import Settings
 from sanad.corpus import Corpus, SearchMode
+from sanad.qa import ask
 from sanad.text.analysis import answer_language, normalize
 from sanad.text.glossary import Glossary
 
@@ -108,6 +111,23 @@ def print_retrieval_tables(
             )
 
 
+def cites_evidence(
+    corpus: Corpus, answerer: Answerer, q: Question, top_k: int, min_evidence: float
+) -> bool:
+    """Whether the answer cites at least one passage holding the evidence."""
+    answer = ask(corpus, answerer, q.question, top_k=top_k, min_evidence=min_evidence)
+    return any(is_relevant(q, s.hit.chunk.filename, s.hit.chunk.text) for s in answer.citations)
+
+
+def print_answer_table(answerable: list[Question], cited: dict[str, bool], name: str) -> None:
+    print(f"\nAnswers ({name} answerer, hybrid retrieval, default threshold)\n")
+    print("| Questions | cite a passage with the answer |")
+    print("|---|---:|")
+    for subset, label in SUBSETS:
+        chosen = [q for q in answerable if subset is None or q.subset == subset]
+        print(f"| {label} | {sum(cited[q.id] for q in chosen)}/{len(chosen)} |")
+
+
 def print_decline_sweep(
     questions: list[Question], evidence: dict[str, float], top_k: int, default: float
 ) -> None:
@@ -184,6 +204,11 @@ def main() -> int:
         for q in questions:
             hits = corpus.search(q.question, k=args.top_k)
             evidence[q.id] = max((h.evidence for h in hits), default=0.0)
+        answerer = build_answerer(settings)
+        cited = {
+            q.id: cites_evidence(corpus, answerer, q, args.top_k, settings.min_evidence)
+            for q in answerable
+        }
         corpus.close()
 
     print(f"Corpus: {stats['documents']} documents, {stats['chunks']} chunks")
@@ -204,6 +229,7 @@ def main() -> int:
 
     print_retrieval_tables(answerable, ranks)
     print_decline_sweep(questions, evidence, args.top_k, settings.min_evidence)
+    print_answer_table(answerable, cited, answerer.name)
 
     if args.verbose:
         print("\nPer question: rank of the first relevant chunk (- = not in top 10)\n")
