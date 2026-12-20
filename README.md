@@ -80,7 +80,8 @@ uv run sanad            # http://127.0.0.1:8000
 ```
 
 Open the page and drop files on it, or use the API. The `eval/corpus` folder
-has four sample documents for a fictional company:
+has four sample policies for a fictional Riyadh and Dubai company, Saffron Bay
+Trading Co.:
 
 ```bash
 for f in eval/corpus/*; do curl -s -F "file=@$f" localhost:8000/documents; echo; done
@@ -92,13 +93,13 @@ curl -s localhost:8000/ask -H 'content-type: application/json' \
 ```json
 {
   "language": "ar",
-  "answer": "يستحق الموظف إجازة زواج مدتها خمسة أيام بأجر كامل مرة واحدة خلال مدة خدمته. [1] ...",
+  "answer": "6-1 يستحق الموظف إجازة زواج مدتها خمسة أيام بأجر كامل مرة واحدة خلال مدة خدمته. [1] ...",
   "declined": false,
   "citations": [1],
   "sources": [
-    {"n": 1, "cited": true, "filename": "leave-policy-ar.docx",
-     "section": "سياسة الإجازات › إجازة الزواج والوفاة",
-     "page_start": 2, "page_end": 2, "coverage": 1.0, "similarity": 0.499, "...": "..."}
+    {"n": 1, "cited": true, "filename": "HR-POL-002-leave-policy-ar.docx",
+     "section": "سياسة الإجازات › المادة السادسة: إجازة الزواج والوفاة",
+     "page_start": 2, "page_end": 2, "coverage": 1.0, "similarity": 0.484, "...": "..."}
   ]
 }
 ```
@@ -167,55 +168,69 @@ fails.
 
 ## Evaluation
 
-`scripts/eval_retrieval.py` indexes `eval/corpus` (one English Markdown
-policy, one Arabic DOCX, one Arabic PDF and one mixed-language guide; 25
-chunks) and runs 31 labelled questions: 20 answered by a document in the same
-language, 6 cross-lingual and 5 that the documents do not answer. A hit is a
-retrieved chunk from the labelled document that contains the labelled evidence
-phrase. The questions and documents were written for this project.
+`scripts/eval_retrieval.py` indexes `eval/corpus` and runs 31 labelled
+questions against it. The corpus is four policies of a fictional company,
+written for this project in the style of real Gulf HR and finance documents
+(document numbers, numbered clauses, approval chains, SAR and AED amounts):
+an English travel and expenses policy (Markdown), an Arabic leave policy
+(DOCX), an Arabic remote-work policy (PDF) and a mixed Arabic and English new
+joiner guide, 31 chunks in all. Of the questions, 20 are answered by a
+document in the same language, 6 are cross-lingual and 5 are not answered by
+the documents. A hit is a retrieved chunk from the labelled document that
+contains the labelled evidence phrase.
 
 Measured with the default hashing embedder on an x86_64 container (4 vCPU
 Xeon 2.30 GHz), Python 3.13; median search latency under 1 ms. No model is
-involved in retrieval, so these numbers are fully reproducible with
-`make eval`.
+involved in retrieval, so `make eval` reproduces these numbers exactly.
 
 **Same-language questions (n=20)**
 
 | Retrieval | hit@1 | hit@3 | hit@5 | MRR@10 |
 |---|---:|---:|---:|---:|
-| BM25 | 0.90 | 1.00 | 1.00 | 0.95 |
-| Dense (hashed n-grams) | 0.90 | 0.95 | 1.00 | 0.94 |
-| Hybrid (RRF) | 0.95 | 1.00 | 1.00 | 0.97 |
+| BM25 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Dense (hashed n-grams) | 0.85 | 0.90 | 0.95 | 0.89 |
+| Hybrid (RRF) | 0.85 | 1.00 | 1.00 | 0.93 |
 
 **Cross-lingual questions (n=6)**
 
 | Retrieval | hit@1 | hit@3 | hit@5 | MRR@10 |
 |---|---:|---:|---:|---:|
 | BM25 | 0.00 | 0.00 | 0.00 | 0.00 |
-| Dense (hashed n-grams) | 0.00 | 0.00 | 0.00 | 0.02 |
-| Hybrid (RRF) | 0.00 | 0.00 | 0.00 | 0.02 |
+| Dense (hashed n-grams) | 0.00 | 0.00 | 0.00 | 0.00 |
+| Hybrid (RRF) | 0.00 | 0.00 | 0.00 | 0.00 |
 
-**Decline threshold.** Share of questions declined before any answerer runs,
-for the hybrid top 5:
+**Decline threshold.** Questions declined before any answerer runs, for the
+hybrid top 5:
 
 | `min_evidence` | unanswerable | same-language | cross-lingual |
 |---:|---:|---:|---:|
-| 0.30 | 3/5 | 0/20 | 5/6 |
-| 0.35 | 3/5 | 0/20 | 5/6 |
+| 0.30 | 4/5 | 0/20 | 5/6 |
+| 0.35 | 5/5 | 0/20 | 5/6 |
 | **0.40** | **5/5** | **1/20** | 5/6 |
-| 0.45 | 5/5 | 1/20 | 6/6 |
-| 0.50 | 5/5 | 4/20 | 6/6 |
+| 0.45 | 5/5 | 2/20 | 6/6 |
+| 0.50 | 5/5 | 3/20 | 6/6 |
 
-Reading these honestly: on a corpus this small, lexical retrieval with good
-Arabic normalisation already finds nearly everything, and fusion mainly fixes
-the order. The offline embedder shares no vocabulary across scripts, so
-cross-lingual questions are not answered. Five of the six are declined; the
-sixth ("What should I do if my laptop is stolen?") clears the threshold on a
-loosely related English passage, and the extractive answerer quotes that
-passage, which does not answer the question. The 0.4 default was picked
-from this sweep and is a starting point, not a calibrated value. The
-sentence-transformers embedder was not evaluated here because the test
-environment has no model downloads.
+What these numbers say:
+
+- On a small, well-structured corpus, BM25 over normalised and stemmed Arabic
+  finds every same-language answer at rank 1. The offline dense side is
+  weaker: on three short Arabic questions it ranks the wrong clause of the
+  leave policy first, and fusion carries that into the hybrid ranking, where
+  the right chunk lands at rank 2. The
+  answerer reads the top 5, where hybrid and BM25 are both at 1.00. The
+  hybrid default is there for paraphrase and for a real multilingual
+  embedder, which this run does not measure.
+- The offline embedder shares no vocabulary across scripts, so cross-lingual
+  questions are not answered. Five of the six are declined; the sixth ("What
+  should I do if my laptop is stolen?") clears the threshold on a loosely
+  related English passage, and the extractive answerer quotes that passage,
+  which does not answer the question.
+- 0.35 does slightly better than the 0.4 default on this set. The default is
+  kept at the more conservative value because declining costs less than a
+  wrong answer about pay or leave; either way it is a starting point to
+  recalibrate on your own documents, not a calibrated value.
+- The sentence-transformers embedder was not evaluated because the build
+  environment has no model downloads.
 
 ## Design notes
 
@@ -247,8 +262,10 @@ environment has no model downloads.
   extra service. SQLite is the source of truth; the matrix is rebuilt from it
   if missing or written by a different embedder.
 - **An offline answerer as a first-class implementation.** The extractive
-  answerer quotes the highest-coverage sentences. It cannot hallucinate,
-  makes tests deterministic, and keeps the app useful without an API key.
+  answerer quotes the sentences that cover the question's rarest terms, and
+  reads a list item together with the line that introduces it (policies put
+  the numbers in lists). It cannot hallucinate, makes tests deterministic,
+  and keeps the app useful without an API key.
 - **No build step for the UI.** One HTML file, one stylesheet, one script.
   Document and model text is only inserted with `textContent`, and the page
   ships a strict Content-Security-Policy. The Arabic font is vendored (OFL).
