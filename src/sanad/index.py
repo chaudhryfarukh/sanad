@@ -87,12 +87,23 @@ class BM25:
         return ranked[:k]
 
     def coverage(self, key: str, query: TermGroups) -> float:
-        """Share of distinct query tokens that occur in the document."""
+        """IDF-weighted share of the query's tokens that occur in the document.
+
+        Weighting matters: in a policy corpus "company", "employee" and
+        "policy" match almost every chunk, and an unweighted share would rate
+        "housing allowance policy for employees" as well covered by the
+        internet-allowance paragraph. A query term the corpus has never seen
+        gets the highest weight, so its absence counts the most.
+        """
         groups = list(dict.fromkeys(query))
         tf = self._tf.get(key)
         if not groups or tf is None:
             return 0.0
-        return sum(any(term in tf for term in group) for group in groups) / len(groups)
+        weights = [max(self._idf(term) for term in group) for group in groups]
+        matched = sum(
+            w for w, group in zip(weights, groups, strict=True) if any(t in tf for t in group)
+        )
+        return matched / sum(weights)
 
 
 class VectorIndex:
