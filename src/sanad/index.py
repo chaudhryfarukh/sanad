@@ -1,0 +1,191 @@
+"""In-memory retrieval indexes: BM25 over analysed terms, a dense matrix, and
+reciprocal rank fusion to combine their rankings."""
+
+from __future__ import annotations
+
+import io
+import math
+import os
+import tempfile
+from collections import Counter
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+
+import numpy as np
+
+from sanad.embeddings import Matrix, Vector
+
+TermGroups = Sequence[tuple[str, ...]]
+
+
+class BM25:
+    """Okapi BM25 with incremental add/remove.
+
+    Query tokens are scored as groups of alternative readings (see
+    `analysis.analyze`): a group contributes its best-matching reading, so a
+    word with two plausible stems is not counted twice.
+    """
+
+    def __init__(self, k1: float = 1.2, b: float = 0.75) -> None:
+        self.k1 = k1
+        self.b = b
+        self._tf: dict[str, Counter[str]] = {}
+        self._lengths: dict[str, int] = {}
+        self._postings: dict[str, set[str]] = {}
+        self._total_length = 0
+
+    def __len__(self) -> int:
+        return len(self._tf)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._tf
+
+    def add(self, key: str, groups: TermGroups) -> None:
+        if key in self._tf:
+            return
+        tf = Counter(term for group in groups for term in group)
+        self._tf[key] = tf
+        self._lengths[key] = len(groups)
+        self._total_length += len(groups)
+        for term in tf:
+            self._postings.setdefault(term, set()).add(key)
+
+    def remove(self, key: str) -> None:
+        tf = self._tf.pop(key, None)
+        if tf is None:
+            return
+        self._total_length -= self._lengths.pop(key)
+        for term in tf:
+            keys = self._postings[term]
+            keys.discard(key)
+            if not keys:
+                del self._postings[term]
+
+    def _idf(self, term: str) -> float:
+        df = len(self._postings.get(term, ()))
+        n = len(self._tf)
+        return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
+
+    def search(self, query: TermGroups, k: int) -> list[tuple[str, float]]:
+        if not self._tf:
+            return []
+        avg_length = self._total_length / len(self._tf) or 1.0
+        scores: dict[str, float] = {}
+        for group in dict.fromkeys(query):
+            best: dict[str, float] = {}
+            for term in group:
+                idf = self._idf(term)
+                for key in self._postings.get(term, ()):
+                    tf = self._tf[key][term]
+                    norm = self.k1 * (1 - self.b + self.b * self._lengths[key] / avg_length)
+                    score = idf * tf * (self.k1 + 1) / (tf + norm)
+                    if score > best.get(key, 0.0):
+                        best[key] = score
+            for key, score in best.items():
+                scores[key] = scores.get(key, 0.0) + score
+        ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+        return ranked[:k]
+
+    def coverage(self, key: str, query: TermGroups) -> float:
+        """Share of distinct query tokens that occur in the document."""
+        groups = list(dict.fromkeys(query))
+        tf = self._tf.get(key)
+        if not groups or tf is None:
+            return 0.0
+        return sum(any(term in tf for term in group) for group in groups) / len(groups)
+
+
+class VectorIndex:
+    """Row-major matrix of L2-normalised vectors with exact cosine search.
+
+    Exact search is a single matrix-vector product; at the corpus sizes this
+    service targets (tens of thousands of chunks) it beats any ANN structure
+    on both latency and simplicity.
+    """
+
+    def __init__(self, dim: int) -> None:
+        self.dim = dim
+        self.keys: list[str] = []
+        self._rows: dict[str, int] = {}
+        self._matrix: Matrix = np.zeros((0, dim), dtype=np.float32)
+
+    def __len__(self) -> int:
+        return len(self.keys)
+
+    def add(self, keys: Sequence[str], vectors: Matrix) -> None:
+        if vectors.shape != (len(keys), self.dim):
+            raise ValueError(f"expected {(len(keys), self.dim)} vectors, got {vectors.shape}")
+        fresh = [i for i, key in enumerate(keys) if key not in self._rows]
+        for i in fresh:
+            self._rows[keys[i]] = len(self.keys)
+            self.keys.append(keys[i])
+        self._matrix = np.vstack([self._matrix, vectors[fresh].astype(np.float32)])
+
+    def remove(self, keys: Iterable[str]) -> None:
+        drop = {self._rows[k] for k in keys if k in self._rows}
+        if not drop:
+            return
+        keep = [i for i in range(len(self.keys)) if i not in drop]
+        self._matrix = self._matrix[keep]
+        self.keys = [self.keys[i] for i in keep]
+        self._rows = {key: row for row, key in enumerate(self.keys)}
+
+    def search(self, vector: Vector, k: int) -> list[tuple[str, float]]:
+        if not self.keys:
+            return []
+        scores = self._matrix @ vector
+        k = min(k, len(self.keys))
+        top = np.argpartition(-scores, k - 1)[:k]
+        order = sorted(top, key=lambda i: (-float(scores[i]), self.keys[i]))
+        return [(self.keys[i], float(scores[i])) for i in order]
+
+    def similarity(self, key: str, vector: Vector) -> float:
+        row = self._rows.get(key)
+        return 0.0 if row is None else float(self._matrix[row] @ vector)
+
+    def save(self, path: Path, embedder_name: str) -> None:
+        """Write atomically: a crash mid-write must never leave a truncated
+        file that the next start would load."""
+        buffer = io.BytesIO()
+        np.savez(
+            buffer,
+            matrix=self._matrix,
+            keys=np.array(self.keys, dtype=np.str_),
+            embedder=np.array(embedder_name),
+        )
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(buffer.getvalue())
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    @classmethod
+    def load(cls, path: Path) -> tuple[VectorIndex, str] | None:
+        """The persisted index and the embedder that produced it, if any."""
+        if not path.exists():
+            return None
+        with np.load(path, allow_pickle=False) as data:
+            matrix = data["matrix"].astype(np.float32)
+            keys = [str(k) for k in data["keys"]]
+            embedder = str(data["embedder"])
+        index = cls(matrix.shape[1])
+        index.add(keys, matrix)
+        return index, embedder
+
+
+def reciprocal_rank_fusion(*rankings: Sequence[str], k: int = 60) -> list[tuple[str, float]]:
+    """Fuse ranked lists by summing 1 / (k + rank).
+
+    RRF needs no score calibration between BM25 and cosine similarity, which
+    live on unrelated scales; k=60 is the constant from Cormack et al. (2009).
+    """
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, key in enumerate(ranking, start=1):
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
+    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
