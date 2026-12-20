@@ -40,7 +40,9 @@ class HashingEmbedder:
     def __init__(self, dim: int = 1024, ngram_min: int = 3, ngram_max: int = 5) -> None:
         self.dim = dim
         self._ngrams = (ngram_min, ngram_max)
-        self.name = f"hashing-v1:d{dim}:n{ngram_min}-{ngram_max}"
+        # Bump the version whenever `terms()` changes what it emits: the name
+        # is stored with the vectors, and a new one re-embeds on startup.
+        self.name = f"hashing-v2:d{dim}:n{ngram_min}-{ngram_max}"
 
     def embed_documents(self, texts: Sequence[str]) -> Matrix:
         out = np.zeros((len(texts), self.dim), dtype=np.float32)
