@@ -97,6 +97,15 @@ class TestStemming:
         # Short nisba adjectives keep a single reading.
         assert arabic.stem_variants(normalize("سنوي")) == ("سنوي",)
 
+    def test_bare_preposition_yields_a_second_reading(self) -> None:
+        assert arabic.stem_variants(normalize("بأجر")) == ("باجر", "اجر")
+        assert "مره" in arabic.stem_variants(normalize("لمرة"))
+        assert "اجر" in arabic.stem_variants(normalize("وبأجر"))
+        # The literal reading comes first, so root-initial ك keeps its stem.
+        assert arabic.stem(normalize("كتاب")) == "كتاب"
+        # بال is the article path, not a bare preposition.
+        assert arabic.stem_variants(normalize("بالأجر")) == ("اجر",)
+
     def test_attached_object_pronoun(self) -> None:
         assert arabic.stem(normalize("يمكنني")) == "يمكن"
 
