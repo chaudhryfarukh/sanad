@@ -209,14 +209,21 @@ class VectorIndex:
         return index, embedder
 
 
-def reciprocal_rank_fusion(*rankings: Sequence[str], k: int = 60) -> list[tuple[str, float]]:
-    """Fuse ranked lists by summing 1 / (k + rank).
+def reciprocal_rank_fusion(
+    *rankings: Sequence[str], k: int = 60, weights: Sequence[float] | None = None
+) -> list[tuple[str, float]]:
+    """Fuse ranked lists by summing weight / (k + rank).
 
     RRF needs no score calibration between BM25 and cosine similarity, which
     live on unrelated scales; k=60 is the constant from Cormack et al. (2009).
+    Weights let a weaker ranker break ties without overruling a stronger one.
     """
+    if weights is None:
+        weights = [1.0] * len(rankings)
+    if len(weights) != len(rankings):
+        raise ValueError("one weight per ranking")
     scores: dict[str, float] = {}
-    for ranking in rankings:
+    for ranking, weight in zip(rankings, weights, strict=True):
         for rank, key in enumerate(ranking, start=1):
-            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
+            scores[key] = scores.get(key, 0.0) + weight / (k + rank)
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))

@@ -25,6 +25,8 @@ class Settings:
     st_model: str = "intfloat/multilingual-e5-small"
     glossary: str = ""
     """Empty for the built-in glossary, "off" for none, or a file of extra terms."""
+    dense_weight: float = 0.5
+    """Weight of the embedding ranking against BM25's 1.0 in hybrid fusion."""
     max_upload_mb: int = 20
     max_pages: int = 500
     top_k: int = 5
@@ -54,6 +56,8 @@ class Settings:
                 raise ValueError(f"SANAD_{name.upper()} must be one of {', '.join(allowed)}")
         if not 0.0 <= settings.min_evidence <= 1.0:
             raise ValueError("SANAD_MIN_EVIDENCE must be between 0 and 1")
+        if not 0.0 <= settings.dense_weight <= 2.0:
+            raise ValueError("SANAD_DENSE_WEIGHT must be between 0 and 2")
         if not 1 <= settings.top_k <= 20:
             raise ValueError("SANAD_TOP_K must be between 1 and 20")
         if settings.glossary not in ("", "off") and not Path(settings.glossary).is_file():

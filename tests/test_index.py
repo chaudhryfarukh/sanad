@@ -142,6 +142,17 @@ class TestFusion:
     def test_empty(self) -> None:
         assert reciprocal_rank_fusion([], []) == []
 
+    def test_a_lighter_ranking_moves_results_less(self) -> None:
+        lexical, dense = ["a", "b", "c"], ["b", "c", "a"]
+        assert [k for k, _ in reciprocal_rank_fusion(lexical, dense)] == ["b", "a", "c"]
+        fused = reciprocal_rank_fusion(lexical, dense, weights=(1.0, 0.5))
+        assert [k for k, _ in fused] == ["a", "b", "c"]
+        assert fused[0][1] == pytest.approx(1 / 61 + 0.5 / 63)
+
+    def test_weights_must_match_the_rankings(self) -> None:
+        with pytest.raises(ValueError, match="one weight per ranking"):
+            reciprocal_rank_fusion(["a"], ["b"], weights=(1.0,))
+
 
 class TestHashingEmbedder:
     def test_vectors_are_unit_length_and_deterministic(self) -> None:

@@ -131,6 +131,9 @@ def main() -> int:
     parser.add_argument(
         "--no-glossary", action="store_true", help="search without cross-lingual expansion"
     )
+    parser.add_argument(
+        "--dense-weight", type=float, default=Settings().dense_weight, help="hybrid fusion weight"
+    )
     parser.add_argument("--top-k", type=int, default=5, help="passages used for the decline check")
     parser.add_argument(
         "--fail-under",
@@ -147,7 +150,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         glossary = None if args.no_glossary else Glossary.load()
-        corpus = Corpus(Path(tmp), build_embedder(settings), glossary=glossary)
+        corpus = Corpus(
+            Path(tmp), build_embedder(settings), glossary=glossary, dense_weight=args.dense_weight
+        )
         for path in sorted(args.corpus.iterdir()):
             corpus.add(path.name, path.read_bytes())
         stats = corpus.stats()
@@ -181,6 +186,7 @@ def main() -> int:
     )
     print(f"Embedder: {corpus.embedder_name}")
     print(f"Glossary: {'off' if glossary is None else f'{len(glossary)} terms'}")
+    print(f"Hybrid fusion: BM25 weight 1.0, dense weight {args.dense_weight}")
     print(
         f"Machine: {platform.machine()}, Python {platform.python_version()}; "
         f"median search {statistics.median(latencies):.1f} ms"

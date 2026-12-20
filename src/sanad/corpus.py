@@ -63,10 +63,12 @@ class Corpus:
         overlap_words: int = 30,
         max_pages: int = 500,
         glossary: Glossary | None = None,
+        dense_weight: float = 0.5,
     ) -> None:
         data_dir.mkdir(parents=True, exist_ok=True)
         self._embedder = embedder
         self._glossary = glossary
+        self._dense_weight = dense_weight
         self._chunk_words = chunk_words
         self._overlap_words = overlap_words
         self._max_pages = max_pages
@@ -234,6 +236,8 @@ class Corpus:
             lexical_rank = {key: rank for rank, key in enumerate(lexical, start=1)}
             dense_rank = {key: rank for rank, key in enumerate(dense, start=1)}
 
+            fused = reciprocal_rank_fusion(lexical, dense, weights=(1.0, self._dense_weight))
+
             def similarity_of(key: str) -> float:
                 row = self._vectors.row(key)
                 return 0.0 if row is None else float(similarity[row])
@@ -247,7 +251,7 @@ class Corpus:
                     coverage=self._bm25.coverage(key, groups),
                     similarity=similarity_of(key),
                 )
-                for key, score in reciprocal_rank_fusion(lexical, dense)[:k]
+                for key, score in fused[:k]
             ]
 
     def _similarity(self, query: Vector, translated: Vector | None, language: str) -> Vector:
