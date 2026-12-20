@@ -34,6 +34,7 @@ def test_values_are_parsed_by_field_type(tmp_path: Path) -> None:
         ({"SANAD_QUERY_TRANSLATOR": "gpt"}, "SANAD_QUERY_TRANSLATOR must be one of none, claude"),
         ({"SANAD_RERANKER": "llm"}, "SANAD_RERANKER must be one of none, proximity, cross-encoder"),
         ({"SANAD_MIN_EVIDENCE": "2"}, "between 0 and 1"),
+        ({"SANAD_API_KEY": "short"}, "SANAD_API_KEY must be at least 16 characters"),
         ({"SANAD_DENSE_WEIGHT": "-0.5"}, "SANAD_DENSE_WEIGHT must be between 0 and 2"),
         ({"SANAD_GLOSSARY": "/nonexistent/terms.txt"}, "no such file"),
     ],
@@ -48,3 +49,9 @@ def test_glossary_can_be_turned_off_or_extended(tmp_path: Path) -> None:
     terms.write_text("gym = نادي\n", encoding="utf-8")
     assert Settings.from_env({"SANAD_GLOSSARY": "off"}).glossary == "off"
     assert Settings.from_env({"SANAD_GLOSSARY": str(terms)}).glossary == str(terms)
+
+
+def test_the_api_key_stays_out_of_reprs() -> None:
+    settings = Settings.from_env({"SANAD_API_KEY": "k" * 32})
+    assert settings.api_key == "k" * 32
+    assert "k" * 32 not in repr(settings)
