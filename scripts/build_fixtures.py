@@ -5,7 +5,8 @@ would save them. The PDF is printed by headless Chromium so it has the same
 structure as real-world PDFs (embedded subset fonts, shaped Arabic glyphs);
 set CHROME to the browser binary if it is not on the default path.
 
-A line containing only `---` in a source marks a page break.
+A line containing only `---` in a source marks a page break, and a block of
+`| cell | cell |` lines becomes a table.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 import docx
+from docx.document import Document as DocxDocument
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
@@ -27,8 +29,15 @@ SOURCES = ROOT / "eval" / "sources"
 CORPUS = ROOT / "eval" / "corpus"
 
 
+FIXTURES = {
+    "HR-POL-002-leave-policy-ar.md": "HR-POL-002-leave-policy-ar.docx",
+    "HR-POL-007-remote-work-ar.md": "HR-POL-007-remote-work-ar.pdf",
+}
+
+
 def blocks(markdown: str) -> list[tuple[str, str]]:
-    """(kind, text) pairs: h1, h2, p or pagebreak."""
+    """(kind, text) pairs: h1, h2, p, table or pagebreak. Table text keeps
+    its lines; split_row() turns each into cells."""
     out: list[tuple[str, str]] = []
     for raw in markdown.split("\n\n"):
         block = raw.strip()
@@ -36,6 +45,8 @@ def blocks(markdown: str) -> list[tuple[str, str]]:
             continue
         if block == "---":
             out.append(("pagebreak", ""))
+        elif block.startswith("|"):
+            out.append(("table", block))
         elif block.startswith("## "):
             out.append(("h2", block[3:]))
         elif block.startswith("# "):
@@ -43,6 +54,10 @@ def blocks(markdown: str) -> list[tuple[str, str]]:
         else:
             out.append(("p", " ".join(block.split())))
     return out
+
+
+def split_row(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
 def _right_to_left(paragraph: Paragraph) -> None:
@@ -61,6 +76,9 @@ def build_docx(source: Path, target: Path) -> None:
         if kind == "pagebreak":
             document.add_page_break()  # type: ignore[no-untyped-call]
             continue
+        if kind == "table":
+            _add_table(document, [split_row(line) for line in text.splitlines()])
+            continue
         if kind == "p":
             paragraph = document.add_paragraph(text)
         else:
@@ -69,12 +87,30 @@ def build_docx(source: Path, target: Path) -> None:
     document.save(str(target))
 
 
+def _add_table(document: DocxDocument, rows: list[list[str]]) -> None:
+    table = document.add_table(rows=len(rows), cols=len(rows[0]))
+    table.style = "Table Grid"
+    # Right-to-left column order, as Word does for an Arabic table.
+    table._tbl.tblPr.append(OxmlElement("w:bidiVisual"))
+    for row, values in zip(table.rows, rows, strict=True):
+        for cell, value in zip(row.cells, values, strict=True):
+            cell.text = value
+            for paragraph in cell.paragraphs:
+                _right_to_left(paragraph)
+
+
 def build_pdf(source: Path, target: Path) -> None:
     chrome = os.environ.get("CHROME") or shutil.which("chromium") or "/opt/pw-browsers/chromium"
     body = []
     for kind, text in blocks(source.read_text(encoding="utf-8")):
         if kind == "pagebreak":
             body.append('<div class="break"></div>')
+        elif kind == "table":
+            cells = (
+                "".join(f"<td>{html.escape(c)}</td>" for c in split_row(line))
+                for line in text.splitlines()
+            )
+            body.append("<table>" + "".join(f"<tr>{r}</tr>" for r in cells) + "</table>")
         else:
             tag = "p" if kind == "p" else kind
             body.append(f"<{tag}>{html.escape(text)}</{tag}>")
@@ -84,6 +120,7 @@ def build_pdf(source: Path, target: Path) -> None:
 body {{ font-family: "DejaVu Sans", sans-serif; font-size: 12pt; line-height: 1.7; }}
 h1 {{ font-size: 20pt; }} h2 {{ font-size: 14pt; margin-top: 18pt; }}
 .break {{ break-after: page; }}
+td {{ border: 1px solid #999; padding: 3pt 8pt; }} table {{ border-collapse: collapse; }}
 </style></head><body>{"".join(body)}</body></html>"""
     with tempfile.TemporaryDirectory() as tmp:
         page_path = Path(tmp) / "page.html"
@@ -110,8 +147,9 @@ h1 {{ font-size: 20pt; }} h2 {{ font-size: 14pt; margin-top: 18pt; }}
 
 def main() -> None:
     CORPUS.mkdir(parents=True, exist_ok=True)
-    build_docx(SOURCES / "leave-policy-ar.md", CORPUS / "leave-policy-ar.docx")
-    build_pdf(SOURCES / "remote-work-ar.md", CORPUS / "remote-work-ar.pdf")
+    for source, target in FIXTURES.items():
+        build = build_docx if target.endswith(".docx") else build_pdf
+        build(SOURCES / source, CORPUS / target)
     for path in sorted(CORPUS.iterdir()):
         print(f"{path.relative_to(ROOT)}  {path.stat().st_size:>7} bytes")
 
