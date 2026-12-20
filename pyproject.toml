@@ -1,0 +1,70 @@
+[project]
+name = "sanad"
+version = "0.1.0"
+description = "Question answering over Arabic and English documents with verifiable citations"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.20,<3",
+    "fastapi>=0.115",
+    "numpy>=2.0",
+    "pypdf>=5.0",
+    "python-docx>=1.1",
+    "python-multipart>=0.0.18",
+    "uvicorn>=0.32",
+]
+
+[project.optional-dependencies]
+st = ["sentence-transformers>=3.0"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[project.scripts]
+sanad = "sanad.__main__:main"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sanad"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "N", "S", "PT", "RET"]
+ignore = [
+    "PLR0913",  # constructors that take their collaborators explicitly
+    "PLR2004",  # magic numbers are fine in a text-processing codebase
+    "RUF001",   # Arabic letters in strings are intentional
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "S105"]
+"scripts/**" = ["S101", "T201"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+files = ["src", "tests", "scripts"]
+
+[[tool.mypy.overrides]]
+module = ["sentence_transformers", "docx", "docx.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
