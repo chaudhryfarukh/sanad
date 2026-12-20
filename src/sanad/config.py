@@ -1,0 +1,74 @@
+"""Settings read from SANAD_* environment variables."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Any, Literal, get_args
+
+AnswererName = Literal["extractive", "claude"]
+EmbedderName = Literal["hashing", "st"]
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    data_dir: Path = Path("data")
+    answerer: AnswererName = "extractive"
+    claude_model: str = "claude-sonnet-5-5"
+    claude_effort: Effort = "low"
+    claude_max_tokens: int = 16_000
+    llm_timeout_s: float = 60.0
+    embedder: EmbedderName = "hashing"
+    st_model: str = "intfloat/multilingual-e5-small"
+    max_upload_mb: int = 20
+    max_pages: int = 500
+    top_k: int = 5
+    min_evidence: float = 0.4
+    log_level: str = "INFO"
+    host: str = "127.0.0.1"
+    port: int = 8000
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] = os.environ) -> Settings:
+        """Build settings from the environment, failing fast on bad values
+        rather than discovering them on the first request."""
+        values: dict[str, Any] = {}
+        for f in fields(cls):
+            raw = env.get(f"SANAD_{f.name.upper()}")
+            if raw is None or raw == "":
+                continue
+            values[f.name] = _parse(f"SANAD_{f.name.upper()}", raw, f.default)
+        settings = cls(**values)
+        for name, kind in (
+            ("answerer", AnswererName),
+            ("embedder", EmbedderName),
+            ("claude_effort", Effort),
+        ):
+            allowed = get_args(kind)
+            if getattr(settings, name) not in allowed:
+                raise ValueError(f"SANAD_{name.upper()} must be one of {', '.join(allowed)}")
+        if not 0.0 <= settings.min_evidence <= 1.0:
+            raise ValueError("SANAD_MIN_EVIDENCE must be between 0 and 1")
+        if not 1 <= settings.top_k <= 20:
+            raise ValueError("SANAD_TOP_K must be between 1 and 20")
+        return settings
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
+
+def _parse(name: str, raw: str, default: object) -> object:
+    try:
+        if isinstance(default, int):
+            return int(raw)
+        if isinstance(default, float):
+            return float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a {type(default).__name__}, got {raw!r}") from None
+    if isinstance(default, Path):
+        return Path(raw)
+    return raw
