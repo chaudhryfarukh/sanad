@@ -192,6 +192,11 @@ class Corpus:
     def documents(self) -> list[Document]:
         return self._store.list_documents()
 
+    def chunks(self) -> list[StoredChunk]:
+        """Every indexed chunk, in document and reading order."""
+        with self._lock:
+            return sorted(self._chunks.values(), key=lambda c: (c.document_id, c.ordinal))
+
     def stats(self) -> dict[str, int]:
         with self._lock:
             return {"documents": self._store.count_documents(), "chunks": len(self._chunks)}
