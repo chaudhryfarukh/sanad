@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+from sanad.answering.base import DECLINE_MESSAGES, Passage, check_citations, is_decline
+from sanad.answering.extractive import ExtractiveAnswerer
+from tests.factories import AR_PASSAGE, EN_PASSAGE
+
+
+class TestCheckCitations:
+    def test_valid_citations_are_kept_in_order_of_appearance(self) -> None:
+        check = check_citations("A [2]. B [1][2].", 3)
+        assert check.cited == [2, 1]
+        assert check.unknown == []
+        assert check.text == "A [2]. B [1][2]."
+
+    def test_unknown_citations_are_removed_and_reported(self) -> None:
+        check = check_citations("Fact one [1]. Fact two [7].", 2)
+        assert check.text == "Fact one [1]. Fact two."
+        assert check.cited == [1]
+        assert check.unknown == [7]
+
+    def test_grouped_and_arabic_indic_forms_are_normalised(self) -> None:
+        check = check_citations("نص [١، ٣] ونص [2 , 9]", 3)
+        assert check.text == "نص [1][3] ونص [2]"
+        assert check.cited == [1, 3, 2]
+        assert check.unknown == [9]
+
+    def test_zero_is_not_a_passage(self) -> None:
+        assert check_citations("x [0]", 3).unknown == [0]
+
+    def test_brackets_that_are_not_citations_are_left_alone(self) -> None:
+        text = "Use form [HR-12] and see [note]."
+        assert check_citations(text, 2).text == text
+
+    def test_is_decline_tolerates_whitespace_and_final_stop(self) -> None:
+        assert is_decline("  " + DECLINE_MESSAGES["ar"].rstrip(".") + "\n", "ar")
+        assert not is_decline(DECLINE_MESSAGES["en"] + " But maybe [1].", "en")
+
+
+class TestExtractive:
+    def _answer(self, question: str, passages: list[Passage], lang: str = "en") -> str:
+        return "".join(ExtractiveAnswerer().stream(question, passages, lang))  # type: ignore[arg-type]
+
+    def test_quotes_the_best_sentence_with_its_citation(self) -> None:
+        answer = self._answer(
+            "Is business class allowed on long flights?", [AR_PASSAGE, EN_PASSAGE]
+        )
+        assert answer == "Business class is allowed on flights longer than six hours. [2]"
+
+    def test_arabic_question(self) -> None:
+        answer = self._answer("كم مدة الإجازة السنوية؟", [AR_PASSAGE, EN_PASSAGE], "ar")
+        assert answer.startswith("يستحق الموظف إجازة سنوية مدتها ٢١ يوماً")
+        assert answer.endswith("[1]")
+
+    def test_cross_language_evidence_is_labelled_not_translated(self) -> None:
+        # Retrieval found the Arabic passage (as a multilingual embedder would)
+        # but nothing overlaps lexically with the English question.
+        answer = self._answer("How long is annual leave?", [AR_PASSAGE])
+        assert answer.startswith("The relevant passage is in Arabic: يستحق")
+
+    def test_declines_without_passages(self) -> None:
+        assert self._answer("anything", []) == DECLINE_MESSAGES["en"]
