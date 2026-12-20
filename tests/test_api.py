@@ -378,3 +378,19 @@ class TestLimits:
         )
         assert response.status_code == 411
         assert response.json()["error"]["code"] == "length_required"
+
+
+def test_openapi_documents_examples_and_one_error_shape(client: TestClient) -> None:
+    schema = client.get("/openapi.json").json()
+    assert schema["components"]["schemas"]["AskIn"]["examples"][0]["question"]
+    assert schema["components"]["schemas"]["AnswerOut"]["examples"][0]["citations"] == [1]
+    ask = schema["paths"]["/ask"]["post"]["responses"]
+    assert "text/event-stream" in ask["200"]["content"]
+    error_schemas = {
+        response["content"]["application/json"]["schema"]["$ref"]
+        for operations in schema["paths"].values()
+        for operation in operations.values()
+        for status, response in operation["responses"].items()
+        if int(status) >= 400
+    }
+    assert error_schemas == {"#/components/schemas/ErrorOut"}

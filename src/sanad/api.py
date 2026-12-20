@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sanad import __version__
@@ -138,7 +138,54 @@ class SourceOut(BaseModel):
         )
 
 
+# Examples for the OpenAPI page, taken from a real run over eval/corpus with
+# the extractive answerer (sources trimmed to one).
+_SOURCE_EXAMPLE: dict[str, Any] = {
+    "n": 1,
+    "cited": True,
+    "document_id": "01ea3f2d2f172ba703e0b290",
+    "chunk_id": "3fad2124db8e4c23ae8886d5",
+    "filename": "FIN-POL-004-travel-and-expenses.md",
+    "section": "Business Travel and Expenses Policy › 4. Hotels",
+    "page_start": 1,
+    "page_end": 1,
+    "lang": "en",
+    "text": (
+        "4.1 Book hotels through the travel desk. The nightly limits below exclude VAT, "
+        "the Tourism Dirham and municipality fees:\nRiyadh and Jeddah: SAR 900 per night\n"
+        "Dubai and Abu Dhabi: AED 950 per night\n..."
+    ),
+    "score": 0.02459,
+    "coverage": 1.0,
+    "similarity": 0.246,
+    "bm25_rank": 1,
+    "dense_rank": 1,
+}
+
+
 class AnswerOut(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "question": "What is the hotel limit in Dubai?",
+                    "language": "en",
+                    "answer": (
+                        "The nightly limits below exclude VAT, the Tourism Dirham and "
+                        "municipality fees: [1] Dubai and Abu Dhabi: AED 950 per night [1]"
+                    ),
+                    "declined": False,
+                    "decline_reason": None,
+                    "citations": [1],
+                    "sources": [_SOURCE_EXAMPLE],
+                    "warnings": [],
+                    "answerer": "extractive",
+                    "timings_ms": {"retrieval": 1, "total": 2},
+                }
+            ]
+        }
+    )
+
     question: str
     language: str
     answer: str
@@ -167,9 +214,18 @@ class AnswerOut(BaseModel):
 
 
 class AskIn(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"question": "What is the hotel limit in Dubai?"},
+                {"question": "كم يوماً للإجازة السنوية؟", "top_k": 5, "stream": True},
+            ]
+        }
+    )
+
     question: str = Field(min_length=1, max_length=2000)
-    top_k: int | None = Field(default=None, ge=1, le=20)
-    stream: bool = False
+    top_k: int | None = Field(default=None, ge=1, le=20, description="Passages to retrieve")
+    stream: bool = Field(default=False, description="Answer as Server-Sent Events")
 
     @field_validator("question")
     @classmethod
@@ -178,6 +234,36 @@ class AskIn(BaseModel):
         if not value:
             raise ValueError("question must not be blank")
         return value
+
+
+class ErrorBody(BaseModel):
+    code: str = Field(examples=["not_found"])
+    message: str = Field(examples=["no document with id 01ea3f2d2f172ba703e0b290"])
+    request_id: str | None = Field(default=None, examples=["5f0c2a9d81b34e07"])
+
+
+class ErrorOut(BaseModel):
+    """The shape of every error response."""
+
+    error: ErrorBody
+
+
+def _errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
+    """OpenAPI entries for the error responses a route can give."""
+    return {s: {"model": ErrorOut, "description": _ERROR_DOCS[s]} for s in statuses}
+
+
+_ERROR_DOCS = {
+    401: "Missing or wrong API key (only when SANAD_API_KEY is set)",
+    404: "No document with this id",
+    409: "The document's upload was not kept; upload it again",
+    411: "The request did not declare its length",
+    413: "The upload or request body is over the limit",
+    415: "Not a readable PDF, DOCX, TXT or Markdown file",
+    422: "Invalid input, or a document with no extractable text",
+    429: "Over the rate limit; see Retry-After",
+    502: "The answering model failed",
+}
 
 
 class HealthOut(BaseModel):
@@ -330,11 +416,19 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             answerer=request.app.state.answerer.name,
         )
 
-    @app.get("/documents", dependencies=protected)
+    @app.get("/documents", dependencies=protected, responses=_errors(401))
     def list_documents(request: Request) -> list[DocumentOut]:
         return [DocumentOut.of(d) for d in corpus_of(request).documents()]
 
-    @app.post("/documents", status_code=status.HTTP_201_CREATED, dependencies=limited)
+    @app.post(
+        "/documents",
+        status_code=status.HTTP_201_CREATED,
+        dependencies=limited,
+        responses={
+            200: {"model": UploadOut, "description": "The same bytes were already indexed"},
+            **_errors(401, 413, 415, 422, 429),
+        },
+    )
     def upload(
         request: Request, response: Response, file: Annotated[UploadFile, File()]
     ) -> UploadOut:
@@ -346,19 +440,38 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
         return UploadOut(document=DocumentOut.of(document), created=created)
 
     @app.delete(
-        "/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=protected
+        "/documents/{document_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        dependencies=protected,
+        responses=_errors(401, 404, 422),
     )
     def delete_document(request: Request, document_id: str) -> Response:
         corpus_of(request).delete(document_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    @app.post("/documents/{document_id}/reindex", dependencies=limited)
+    @app.post(
+        "/documents/{document_id}/reindex",
+        dependencies=limited,
+        responses=_errors(401, 404, 409, 422, 429),
+    )
     def reindex_document(request: Request, document_id: str) -> DocumentOut:
         """Extract and index the document again from its kept upload, for
         example after an upgrade that improves a parser."""
         return DocumentOut.of(corpus_of(request).reindex(document_id))
 
-    @app.post("/ask", response_model=AnswerOut, dependencies=limited)
+    @app.post(
+        "/ask",
+        response_model=AnswerOut,
+        dependencies=limited,
+        responses={
+            200: {
+                "description": "The answer as JSON, or with `stream: true` as Server-Sent "
+                "Events: `sources`, then `token` events, then `done` with the answer",
+                "content": {"text/event-stream": {}},
+            },
+            **_errors(401, 411, 413, 422, 429, 502),
+        },
+    )
     def ask(request: Request, body: AskIn) -> Response:
         events = ask_stream(
             corpus_of(request),
