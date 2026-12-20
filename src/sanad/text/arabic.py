@@ -77,10 +77,10 @@ _MIN_STEM = 3
 # more often than they carry a proclitic.
 _ARTICLES = ("بال", "كال", "لل", "ال")
 _CONJUNCTIONS = frozenset("وف")
-_PRONOUN_SUFFIXES = ("هما", "كما", "ها", "هم", "هن", "كم", "نا", "ه")
-# No final ي here: nisba adjectives (سنوي, شهري, رسمي) are far more common in
-# policy text than the first-person possessive, and stripping it would split
-# سنوي from سنويه/سنويا.
+_PRONOUN_SUFFIXES = ("هما", "كما", "ها", "هم", "هن", "كم", "نا", "ني", "ه")
+# A final ي is either a nisba ending (سنوي, شهري) or "my" (راتبي, جهازي).
+# Documents mostly use the first and questions often the second, so ي is not
+# in the list above; longer words get both readings instead (see below).
 _INFLECTION_SUFFIXES = ("ات", "ان", "ون", "ين", "ا")
 
 
@@ -91,22 +91,25 @@ def _strip_article(word: str) -> tuple[str, bool]:
     return word, False
 
 
-def _strip_suffixes(word: str) -> str:
-    stripped_pronoun = False
+def _strip_suffixes(word: str) -> list[str]:
     for suffix in _PRONOUN_SUFFIXES:
         if word.endswith(suffix) and len(word) - len(suffix) >= _MIN_STEM:
-            word = word[: -len(suffix)]
-            stripped_pronoun = True
-            break
+            return _after_pronoun(word[: -len(suffix)])
+    return [_strip_inflection(word)]
+
+
+def _after_pronoun(word: str) -> list[str]:
     # Ta marbuta is written ت once a pronoun attaches (إجازتها). A long -ات is
-    # more likely the feminine plural, which the next pass handles.
-    if (
-        stripped_pronoun
-        and word.endswith("ت")
-        and len(word) - 1 >= _MIN_STEM
-        and not (word.endswith("ات") and len(word) - 2 >= _MIN_STEM)
-    ):
-        return word[:-1]
+    # more likely the feminine plural, which the inflection pass handles.
+    if word.endswith("ت") and not (word.endswith("ات") and len(word) - 2 >= _MIN_STEM):
+        if len(word) - 1 >= _MIN_STEM:
+            return [word[:-1]]
+        # Too short to tell: مدتها is مدة + ها, وقتها is وقت + ها. Keep both.
+        return [word, word[:-1] + "ه"]
+    return [_strip_inflection(word)]
+
+
+def _strip_inflection(word: str) -> str:
     for suffix in _INFLECTION_SUFFIXES:
         if word.endswith(suffix) and len(word) - len(suffix) >= _MIN_STEM:
             return word[: -len(suffix)]
@@ -141,30 +144,36 @@ _BROKEN_PLURALS = {
 }
 
 
-def _stem_one(word: str) -> str:
+def _suffix_readings(word: str) -> list[str]:
     word, _ = _strip_article(word)
     if word in _BROKEN_PLURALS:
-        return _BROKEN_PLURALS[word]
-    return _strip_suffixes(word)
+        return [_BROKEN_PLURALS[word]]
+    readings = _strip_suffixes(word)
+    if word.endswith("ي") and len(word) >= 5:
+        readings += _after_pronoun(word[:-1])
+    return readings
 
 
 def stem_variants(word: str) -> tuple[str, ...]:
     """Light stems for a folded Arabic word, one per plausible reading.
 
-    A leading و or ف is either the conjunction "and"/"so" or the first root
-    letter (وظيفة, فندق). A light stemmer cannot tell which without a lexicon,
-    so when no article follows we return both readings and let retrieval match
-    either. Followed by an article, the letter can only be a conjunction.
+    Two affixes are ambiguous without a lexicon. A leading و or ف is the
+    conjunction "and"/"so" or the first root letter (وظيفة, فندق); a final ي
+    is a nisba ending or the possessive "my". Rather than guess, we return
+    every reading, most literal first, and let retrieval match any of them.
+    Followed by an article, a leading و/ف can only be a conjunction.
     """
     if len(word) <= _MIN_STEM:
         return (word,)
+    prefixes = [word]
     if word[0] in _CONJUNCTIONS:
         rest = word[1:]
         if any(rest.startswith(p) and len(rest) - len(p) >= 2 for p in _ARTICLES):
-            return (_stem_one(rest),)
-        whole, without = _stem_one(word), _stem_one(rest)
-        return (whole,) if whole == without else (whole, without)
-    return (_stem_one(word),)
+            prefixes = [rest]
+        else:
+            prefixes.append(rest)
+    readings = [r for p in prefixes for r in _suffix_readings(p)]
+    return tuple(dict.fromkeys(readings))
 
 
 def stem(word: str) -> str:
@@ -177,7 +186,7 @@ _STOPWORDS_RAW = """
 اللتان هو هي هم هن انت أنت نحن انا أنا كان كانت يكون تكون كانوا قد لقد لا لم لن ما ماذا
 لماذا متى كيف أين اين هل مع كل بعض غير عند عندما حتى إذا اذا كما لكن بل بين فيه فيها
 منه منها عليه عليها به بها له لها لهم أي اي أيضا ايضا هناك هنا حيث ضمن خلال حول دون
-قبل بعد وقد وهو وهي ولا ولم أم ام إلا الا التى اى كم
+قبل بعد وقد وهو وهي ولا ولم أم ام إلا الا التى اى كم لي لك
 """
 
 STOPWORDS: frozenset[str] = frozenset(fold(w) for w in _STOPWORDS_RAW.split())

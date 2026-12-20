@@ -91,6 +91,20 @@ class TestStemming:
         b = set(terms("الوظيفة"))
         assert a & b
 
+    def test_final_ya_yields_nisba_and_possessive_readings(self) -> None:
+        assert arabic.stem_variants(normalize("راتبي")) == ("راتبي", "راتب")
+        assert arabic.stem_variants(normalize("إجازتي")) == ("اجازتي", "اجاز")
+        # Short nisba adjectives keep a single reading.
+        assert arabic.stem_variants(normalize("سنوي")) == ("سنوي",)
+
+    def test_attached_object_pronoun(self) -> None:
+        assert arabic.stem(normalize("يمكنني")) == "يمكن"
+
+    def test_short_stem_before_pronoun_keeps_both_ta_readings(self) -> None:
+        # مدتها = مدة + ها; وقتها = وقت + ها. Both must still meet their base form.
+        assert normalize("مدة") in arabic.stem_variants(normalize("مدتها"))
+        assert "وقت" in arabic.stem_variants(normalize("وقتها"))
+
     def test_short_words_are_left_alone(self) -> None:
         assert arabic.stem_variants("حق") == ("حق",)
 

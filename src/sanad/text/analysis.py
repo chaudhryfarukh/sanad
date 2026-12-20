@@ -28,7 +28,7 @@ _EN_STOPWORDS = frozenset(
     these those it its or and if do does did can how what when where which who whom why
     i we you my our your me us there their they them he she his her not no will would
     should could may might have has had any all about into than then so such much many
-    also just only own same some other each both more most very am get got
+    also just only own same some other each both more most very am get got must
     """.split()
 )
 

@@ -55,9 +55,20 @@ class TestBM25:
         assert scores["indefinite"] == pytest.approx(scores["definite"], rel=0.05)
 
     def test_coverage(self, bm25: BM25) -> None:
-        assert bm25.coverage("hotel", analyze("hotel Riyadh Jeddah")) == pytest.approx(2 / 3)
+        assert bm25.coverage("hotel", analyze("hotel stays in Riyadh")) == 1.0
+        assert 0 < bm25.coverage("hotel", analyze("hotel Riyadh Jeddah")) < 1
         assert bm25.coverage("hotel", analyze("")) == 0.0
         assert bm25.coverage("missing", analyze("hotel")) == 0.0
+
+    def test_coverage_weights_rare_terms_more(self) -> None:
+        index = BM25()
+        for i in range(5):
+            index.add(f"d{i}", analyze(f"company policy section {i}"))
+        index.add("target", analyze("company policy on housing"))
+        # Both queries miss one term; missing the rare one should cost more.
+        misses_common = index.coverage("target", analyze("housing employees"))
+        misses_rare = index.coverage("target", analyze("company pension"))
+        assert misses_rare < misses_common
 
 
 class TestVectorIndex:
