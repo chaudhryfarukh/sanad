@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import tempfile
 import threading
 import time
 from collections.abc import Iterable
@@ -68,6 +70,17 @@ class _Ranking:
     """Cosine similarity of every chunk, by vector row."""
 
 
+def _write_atomically(path: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".upload-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def _best_rank(ranks: Iterable[int | None]) -> int | None:
     return min((r for r in ranks if r is not None), default=None)
 
@@ -107,6 +120,10 @@ class Corpus:
         self._max_pages = max_pages
         self._store = Store(data_dir / "sanad.sqlite3")
         self._vectors_path = data_dir / "vectors.npz"
+        # Uploaded files, kept so that documents can be extracted again when
+        # the parsers or the chunker change; see `reindex`.
+        self._originals = data_dir / "originals"
+        self._originals.mkdir(exist_ok=True)
         self._lock = threading.RLock()
         self._chunks: dict[str, StoredChunk] = {}
         self._bm25 = BM25()
@@ -122,6 +139,12 @@ class Corpus:
         for chunk in self._store.chunks():
             self._chunks[chunk.id] = chunk
             self._bm25.add(chunk.id, analyze(chunk.index_text))
+
+        # A crash between deleting a document and its file leaves the file.
+        documents = {d.id for d in self._store.list_documents()}
+        for path in self._originals.iterdir():
+            if path.name not in documents:
+                path.unlink()
 
         loaded = VectorIndex.load(self._vectors_path)
         if loaded and loaded[1] == self._embedder.name and loaded[0].dim == self._embedder.dim:
@@ -187,6 +210,8 @@ class Corpus:
         languages = {c.lang for c in chunks}
         lang = languages.pop() if len(languages) == 1 else "mixed"
 
+        original = self._originals / document_id
+        _write_atomically(original, data)
         with self._lock:
             document = self._store.insert_document(
                 document_id=document_id,
@@ -226,6 +251,7 @@ class Corpus:
     def delete(self, document_id: str) -> None:
         with self._lock:
             chunk_ids = self._store.delete_document(document_id)
+            (self._originals / document_id).unlink(missing_ok=True)
             for key in chunk_ids:
                 self._chunks.pop(key, None)
                 self._bm25.remove(key)
