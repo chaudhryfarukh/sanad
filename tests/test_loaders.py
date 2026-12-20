@@ -1,8 +1,13 @@
+from pathlib import Path
+
 import pytest
 
 from sanad.errors import DocumentTooLarge, EmptyDocument, UnsupportedDocument
 from sanad.ingest.loaders import MEDIA_TYPES, detect_media_type, extract_pages
 from tests.factories import make_docx, make_pdf
+
+FIXTURES = Path(__file__).parent / "fixtures"
+EVAL_CORPUS = Path(__file__).parent.parent / "eval" / "corpus"
 
 
 class TestDetectMediaType:
@@ -40,6 +45,23 @@ class TestExtractPages:
     def test_pdf_page_limit(self) -> None:
         with pytest.raises(DocumentTooLarge, match="3 pages"):
             extract_pages(make_pdf(["a", "b", "c"]), MEDIA_TYPES[".pdf"], max_pages=2)
+
+    def test_arabic_pdf_drawn_in_visual_order_reads_in_order(self) -> None:
+        data = (EVAL_CORPUS / "HR-POL-007-remote-work-ar.pdf").read_bytes()
+        text = "\n".join(p.text for p in extract_pages(data, MEDIA_TYPES[".pdf"], max_pages=10))
+        assert "رقم الوثيقة HR-POL-007، الإصدار 1.4، ساري المفعول" in text
+        assert "قدره 1500 ريال لتجهيز مكتب منزلي" in text
+        assert "يجب الاتصال عبر شبكة VPN الخاصة بالشركة" in text
+
+    def test_arabic_pdf_stored_in_logical_order_reads_in_order(self) -> None:
+        data = (FIXTURES / "arabic-logical-order.pdf").read_bytes()
+        [page] = extract_pages(data, MEDIA_TYPES[".pdf"], max_pages=10)
+        assert page.text.splitlines() == [
+            "سياسة الإجازات (الإصدار الثاني)",
+            "يستحق الموظف إجازة سنوية مدتها 21 يوماً عن كل سنة خدمة.",
+            "يُقدَّم الطلب عبر نظام Workday قبل أسبوعين على الأقل.",
+            "يُصرف بدل إنترنت شهري قدره 200 ريال للموظفين المعتمدين.",
+        ]
 
     def test_corrupt_pdf(self) -> None:
         with pytest.raises(UnsupportedDocument, match="could not read PDF"):
