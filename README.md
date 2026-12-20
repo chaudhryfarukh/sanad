@@ -148,7 +148,7 @@ The ones you are most likely to change:
 | `SANAD_MIN_EVIDENCE` | `0.4` | Decline below this evidence score |
 | `SANAD_TOP_K` | `5` | Passages given to the answerer |
 | `SANAD_MAX_UPLOAD_MB` | `20` | Upload size limit |
-| `SANAD_DATA_DIR` | `data` | SQLite database and vector matrix |
+| `SANAD_DATA_DIR` | `data` | SQLite database, vector matrix and uploaded files |
 
 For a multilingual neural embedder, `uv sync --extra st` and set
 `SANAD_EMBEDDER=st` (downloads `intfloat/multilingual-e5-small` on first

@@ -86,19 +86,25 @@ class TestIngest:
         assert [c.ordinal for c in chunks] == list(range(document.chunk_count))
         assert chunks[0].section == "Travel policy › Flights"
 
-    def test_rejected_upload_leaves_no_trace(self, corpus: Corpus) -> None:
+    def test_rejected_upload_leaves_no_trace(self, corpus: Corpus, tmp_path: Path) -> None:
         with pytest.raises(UnsupportedDocument):
             corpus.add("fake.pdf", b"not a pdf")
         assert corpus.stats() == {"documents": 0, "chunks": 0}
+        assert list((tmp_path / "data" / "originals").iterdir()) == []
+
+    def test_the_uploaded_file_is_kept(self, corpus: Corpus, tmp_path: Path) -> None:
+        document, _ = corpus.add("travel.md", TRAVEL)
+        assert (tmp_path / "data" / "originals" / document.id).read_bytes() == TRAVEL
 
 
 class TestDelete:
-    def test_delete_removes_from_every_index(self, corpus: Corpus) -> None:
+    def test_delete_removes_from_every_index(self, corpus: Corpus, tmp_path: Path) -> None:
         document, _ = corpus.add("travel.md", TRAVEL)
         corpus.delete(document.id)
         assert corpus.documents() == []
         for mode in ("hybrid", "bm25", "dense"):
             assert corpus.search("business class", mode=mode) == []
+        assert not (tmp_path / "data" / "originals" / document.id).exists()
 
     def test_delete_unknown(self, corpus: Corpus) -> None:
         with pytest.raises(DocumentNotFound):
@@ -108,6 +114,25 @@ class TestDelete:
         document, _ = corpus.add("travel.md", TRAVEL)
         corpus.delete(document.id)
         assert corpus.add("travel.md", TRAVEL)[1] is True
+
+    def test_delete_leaves_the_index_a_fresh_build_would_have(
+        self, tmp_path: Path, leave_policy_md: bytes
+    ) -> None:
+        # BM25 keeps document counts and lengths for IDF and length
+        # normalisation; a delete that missed one would shift every score.
+        edited = Corpus(tmp_path / "edited", HashingEmbedder(dim=256))
+        fresh = Corpus(tmp_path / "fresh", HashingEmbedder(dim=256))
+        try:
+            removed, _ = edited.add("travel.md", TRAVEL)
+            edited.add("leave.md", leave_policy_md)
+            edited.delete(removed.id)
+            fresh.add("leave.md", leave_policy_md)
+            for query in ("الإجازة السنوية", "work remotely", "business class"):
+                for mode in ("hybrid", "bm25", "dense"):
+                    assert edited.search(query, mode=mode) == fresh.search(query, mode=mode)
+        finally:
+            edited.close()
+            fresh.close()
 
 
 class TestPersistence:
@@ -149,6 +174,17 @@ class TestPersistence:
         assert reloaded is not None
         assert "ghost" not in reloaded[0].keys
         assert reopened.stats()["chunks"] == len(reloaded[0])
+
+    def test_files_left_by_an_interrupted_delete_are_removed(self, tmp_path: Path) -> None:
+        data = tmp_path / "data"
+        corpus = Corpus(data, HashingEmbedder(dim=256))
+        kept, _ = corpus.add("travel.md", TRAVEL)
+        corpus.close()
+        (data / "originals" / "deleted-document").write_bytes(b"old upload")
+        (data / "originals" / ".upload-partial").write_bytes(b"half")
+
+        Corpus(data, HashingEmbedder(dim=256)).close()
+        assert [p.name for p in (data / "originals").iterdir()] == [kept.id]
 
     def test_changing_the_embedder_re_embeds(self, tmp_path: Path) -> None:
         data = tmp_path / "data"
