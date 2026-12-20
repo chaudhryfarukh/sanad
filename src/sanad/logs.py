@@ -7,6 +7,8 @@ import logging
 from datetime import UTC, datetime
 
 _STANDARD = set(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {"message", "asctime"}
+# uvicorn attaches an ANSI-coloured copy of some messages for its own console.
+_DROPPED = _STANDARD | {"color_message"}
 
 
 class JsonFormatter(logging.Formatter):
@@ -17,7 +19,7 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "msg": record.getMessage(),
         }
-        payload.update((k, v) for k, v in record.__dict__.items() if k not in _STANDARD)
+        payload.update((k, v) for k, v in record.__dict__.items() if k not in _DROPPED)
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False, default=str)
