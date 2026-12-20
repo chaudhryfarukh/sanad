@@ -11,9 +11,19 @@ def test_defaults_without_environment() -> None:
 
 def test_values_are_parsed_by_field_type(tmp_path: Path) -> None:
     settings = Settings.from_env(
-        {"SANAD_TOP_K": "8", "SANAD_MIN_EVIDENCE": "0.35", "SANAD_DATA_DIR": str(tmp_path)}
+        {
+            "SANAD_TOP_K": "8",
+            "SANAD_MIN_EVIDENCE": "0.35",
+            "SANAD_DENSE_WEIGHT": "1",
+            "SANAD_DATA_DIR": str(tmp_path),
+        }
     )
-    assert (settings.top_k, settings.min_evidence, settings.data_dir) == (8, 0.35, tmp_path)
+    assert (settings.top_k, settings.min_evidence, settings.dense_weight, settings.data_dir) == (
+        8,
+        0.35,
+        1.0,
+        tmp_path,
+    )
 
 
 @pytest.mark.parametrize(
@@ -22,6 +32,7 @@ def test_values_are_parsed_by_field_type(tmp_path: Path) -> None:
         ({"SANAD_TOP_K": "many"}, "SANAD_TOP_K must be a int"),
         ({"SANAD_ANSWERER": "gpt"}, "SANAD_ANSWERER must be one of"),
         ({"SANAD_MIN_EVIDENCE": "2"}, "between 0 and 1"),
+        ({"SANAD_DENSE_WEIGHT": "-0.5"}, "SANAD_DENSE_WEIGHT must be between 0 and 2"),
         ({"SANAD_GLOSSARY": "/nonexistent/terms.txt"}, "no such file"),
     ],
 )

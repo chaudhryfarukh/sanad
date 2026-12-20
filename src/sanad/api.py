@@ -210,6 +210,7 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             build_embedder(settings),
             max_pages=settings.max_pages,
             glossary=build_glossary(settings),
+            dense_weight=settings.dense_weight,
         )
         app.state.corpus = corpus
         app.state.answerer = answerer or build_answerer(settings)
