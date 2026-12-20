@@ -31,6 +31,7 @@ from sanad.errors import (
     DocumentNotFound,
     DocumentTooLarge,
     EmptyDocument,
+    OriginalMissing,
     SanadError,
     UnsupportedDocument,
 )
@@ -53,6 +54,7 @@ _ERROR_STATUS: dict[type[SanadError], tuple[int, str]] = {
     DocumentTooLarge: (status.HTTP_413_CONTENT_TOO_LARGE, "document_too_large"),
     EmptyDocument: (status.HTTP_422_UNPROCESSABLE_CONTENT, "empty_document"),
     DocumentNotFound: (status.HTTP_404_NOT_FOUND, "not_found"),
+    OriginalMissing: (status.HTTP_409_CONFLICT, "original_missing"),
     AnswerUnavailable: (status.HTTP_502_BAD_GATEWAY, "answer_unavailable"),
 }
 
@@ -176,6 +178,18 @@ class HealthOut(BaseModel):
     answerer: str
 
 
+def build_corpus(settings: Settings) -> Corpus:
+    return Corpus(
+        settings.data_dir,
+        build_embedder(settings),
+        max_pages=settings.max_pages,
+        glossary=build_glossary(settings),
+        dense_weight=settings.dense_weight,
+        reranker=build_reranker(settings),
+        translator=build_translator(settings),
+    )
+
+
 def build_embedder(settings: Settings) -> Embedder:
     if settings.embedder == "st":
         return SentenceTransformerEmbedder(settings.st_model)
@@ -224,15 +238,7 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        corpus = Corpus(
-            settings.data_dir,
-            build_embedder(settings),
-            max_pages=settings.max_pages,
-            glossary=build_glossary(settings),
-            dense_weight=settings.dense_weight,
-            reranker=build_reranker(settings),
-            translator=build_translator(settings),
-        )
+        corpus = build_corpus(settings)
         app.state.corpus = corpus
         app.state.answerer = answerer or build_answerer(settings)
         log.info(
@@ -342,6 +348,12 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
     def delete_document(request: Request, document_id: str) -> Response:
         corpus_of(request).delete(document_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post("/documents/{document_id}/reindex")
+    def reindex_document(request: Request, document_id: str) -> DocumentOut:
+        """Extract and index the document again from its kept upload, for
+        example after an upgrade that improves a parser."""
+        return DocumentOut.of(corpus_of(request).reindex(document_id))
 
     @app.post("/ask", response_model=AnswerOut)
     def ask(request: Request, body: AskIn) -> Response:

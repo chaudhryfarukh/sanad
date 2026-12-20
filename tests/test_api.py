@@ -218,3 +218,16 @@ def test_state_survives_restart(tmp_path: Path, leave_policy_md: bytes) -> None:
         assert second.get("/healthz").json()["documents"] == 1
         body = second.post("/ask", json={"question": "كم مدة الإجازة السنوية؟"}).json()
         assert body["citations"] == [1]
+
+
+def test_reindex_endpoint(client: TestClient, tmp_path: Path, leave_policy_md: bytes) -> None:
+    document = upload(client, "leave.md", leave_policy_md).json()["document"]
+    rebuilt = client.post(f"/documents/{document['id']}/reindex")
+    assert rebuilt.status_code == 200
+    assert rebuilt.json() == document
+
+    (tmp_path / "originals" / document["id"]).unlink()
+    missing = client.post(f"/documents/{document['id']}/reindex")
+    assert missing.status_code == 409
+    assert missing.json()["error"]["code"] == "original_missing"
+    assert client.post("/documents/nope/reindex").status_code == 404

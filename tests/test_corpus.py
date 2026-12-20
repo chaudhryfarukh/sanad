@@ -7,7 +7,7 @@ import pytest
 
 from sanad.corpus import Corpus
 from sanad.embeddings import HashingEmbedder
-from sanad.errors import DocumentNotFound, UnsupportedDocument
+from sanad.errors import DocumentNotFound, OriginalMissing, UnsupportedDocument
 from sanad.index import VectorIndex
 from tests.factories import make_pdf
 
@@ -133,6 +133,65 @@ class TestDelete:
         finally:
             edited.close()
             fresh.close()
+
+
+class TestReindex:
+    def test_reindex_applies_the_current_chunker(self, tmp_path: Path) -> None:
+        data = tmp_path / "data"
+        small = Corpus(data, HashingEmbedder(dim=256), chunk_words=8, overlap_words=2)
+        document, _ = small.add("travel.md", TRAVEL)
+        old_ids = {c.id for c in small.chunks()}
+        small.close()
+
+        corpus = Corpus(data, HashingEmbedder(dim=256))
+        try:
+            rebuilt = corpus.reindex(document.id)
+            assert rebuilt.chunk_count < document.chunk_count
+            assert rebuilt.created_at == document.created_at
+            chunks = corpus.chunks()
+            assert len(chunks) == rebuilt.chunk_count
+            assert old_ids.isdisjoint(c.id for c in chunks)
+            for mode in ("hybrid", "bm25", "dense"):
+                assert corpus.search("per diem Dubai", mode=mode)[0].chunk in chunks
+            loaded = VectorIndex.load(data / "vectors.npz")
+            assert loaded is not None
+            assert sorted(loaded[0].keys) == sorted(c.id for c in chunks)
+        finally:
+            corpus.close()
+
+    def test_reindex_matches_a_fresh_upload(self, tmp_path: Path, leave_policy_md: bytes) -> None:
+        reindexed = Corpus(tmp_path / "a", HashingEmbedder(dim=256))
+        fresh = Corpus(tmp_path / "b", HashingEmbedder(dim=256))
+        try:
+            document, _ = reindexed.add("leave.md", leave_policy_md)
+            reindexed.add("travel.md", TRAVEL)
+            reindexed.reindex(document.id)
+            fresh.add("leave.md", leave_policy_md)
+            fresh.add("travel.md", TRAVEL)
+            for query in ("الإجازة السنوية", "work remotely", "business class"):
+                got, want = reindexed.search(query), fresh.search(query)
+                # Rows sit in a different order in the matrix, which can move
+                # float32 dot products in the last digit.
+                assert [(h.chunk, h.score, h.coverage) for h in got] == [
+                    (h.chunk, h.score, h.coverage) for h in want
+                ]
+                assert [h.similarity for h in got] == pytest.approx([h.similarity for h in want])
+        finally:
+            reindexed.close()
+            fresh.close()
+
+    def test_documents_without_a_kept_upload_cannot_be_reindexed(
+        self, corpus: Corpus, tmp_path: Path
+    ) -> None:
+        document, _ = corpus.add("travel.md", TRAVEL)
+        (tmp_path / "data" / "originals" / document.id).unlink()
+        with pytest.raises(OriginalMissing, match="upload it again"):
+            corpus.reindex(document.id)
+        assert corpus.search("business class")[0].chunk.document_id == document.id
+
+    def test_reindex_unknown(self, corpus: Corpus) -> None:
+        with pytest.raises(DocumentNotFound):
+            corpus.reindex("nope")
 
 
 class TestPersistence:
