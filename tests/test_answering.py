@@ -85,5 +85,23 @@ class TestExtractive:
         answer = self._answer("What is the nightly limit in Dubai?", [passage])
         assert answer == "The nightly limits are: [1] Dubai: AED 950 [1]"
 
+    def test_a_lead_in_picked_last_still_brings_its_item(self) -> None:
+        passages = [
+            Passage(
+                1, "A nightly limit above the cap needs CFO approval.", "a.md", None, 1, 1, "en"
+            ),
+            Passage(
+                2,
+                "The nightly limits are:\nRiyadh: SAR 900\nDubai: AED 950",
+                "b.md",
+                None,
+                1,
+                1,
+                "en",
+            ),
+        ]
+        answer = self._answer("What is the nightly limit in Dubai?", passages)
+        assert answer.endswith("The nightly limits are: [2] Dubai: AED 950 [2]")
+
     def test_declines_without_passages(self) -> None:
         assert self._answer("anything", []) == DECLINE_MESSAGES["en"]
