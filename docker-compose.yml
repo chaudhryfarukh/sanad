@@ -1,0 +1,17 @@
+services:
+  sanad:
+    build: .
+    image: sanad:local
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - sanad-data:/data
+    restart: unless-stopped
+    # The server allows 15 s for in-flight requests on shutdown; leave margin.
+    stop_grace_period: 20s
+
+volumes:
+  sanad-data:
