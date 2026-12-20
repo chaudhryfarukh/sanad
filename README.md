@@ -143,6 +143,7 @@ The ones you are most likely to change:
 | `SANAD_EMBEDDER` | `hashing` | `hashing` (offline) or `st` (sentence-transformers) |
 | `SANAD_GLOSSARY` | built-in | A file of extra English-Arabic terms, or `off` |
 | `SANAD_DENSE_WEIGHT` | `0.5` | Weight of the embedding ranking in hybrid search (BM25 is 1.0) |
+| `SANAD_RERANKER` | `none` | `proximity` (offline) or `cross-encoder` (sentence-transformers) |
 | `SANAD_MIN_EVIDENCE` | `0.4` | Decline below this evidence score |
 | `SANAD_TOP_K` | `5` | Passages given to the answerer |
 | `SANAD_MAX_UPLOAD_MB` | `20` | Upload size limit |

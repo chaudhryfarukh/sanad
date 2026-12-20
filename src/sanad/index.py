@@ -66,7 +66,8 @@ class BM25:
         n = len(self._tf)
         return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
-    def _group_idf(self, group: tuple[str, ...]) -> float:
+    def weight(self, group: tuple[str, ...]) -> float:
+        """How much a query token counts towards coverage; see `coverage`."""
         seen = next((term for term in group if term in self._postings), None)
         return self._idf(seen) if seen else max(self._idf(term) for term in group)
 
@@ -111,7 +112,7 @@ class BM25:
         tf = self._tf.get(key)
         if not groups or tf is None:
             return 0.0
-        weights = [self._group_idf(group) for group in groups]
+        weights = [self.weight(group) for group in groups]
         matched = sum(
             w for w, group in zip(weights, groups, strict=True) if any(t in tf for t in group)
         )

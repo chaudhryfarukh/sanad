@@ -31,6 +31,7 @@ def test_values_are_parsed_by_field_type(tmp_path: Path) -> None:
     [
         ({"SANAD_TOP_K": "many"}, "SANAD_TOP_K must be a int"),
         ({"SANAD_ANSWERER": "gpt"}, "SANAD_ANSWERER must be one of"),
+        ({"SANAD_RERANKER": "llm"}, "SANAD_RERANKER must be one of none, proximity, cross-encoder"),
         ({"SANAD_MIN_EVIDENCE": "2"}, "between 0 and 1"),
         ({"SANAD_DENSE_WEIGHT": "-0.5"}, "SANAD_DENSE_WEIGHT must be between 0 and 2"),
         ({"SANAD_GLOSSARY": "/nonexistent/terms.txt"}, "no such file"),
