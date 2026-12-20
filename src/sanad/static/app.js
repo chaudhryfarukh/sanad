@@ -51,6 +51,23 @@ function toast(message, kind = "info") {
   toastTimer = setTimeout(() => { box.hidden = true; }, 4500);
 }
 
+// With SANAD_API_KEY set, the server answers 401 until the key is sent. The
+// key is asked for once and kept for this tab only, not in localStorage.
+const KEY_STORE = "sanad-api-key";
+
+async function api(path, options = {}) {
+  for (;;) {
+    const key = sessionStorage.getItem(KEY_STORE);
+    const headers = new Headers(options.headers || {});
+    if (key) headers.set("authorization", `Bearer ${key}`);
+    const response = await fetch(path, { ...options, headers });
+    if (response.status !== 401) return response;
+    const entered = prompt(key ? "That API key was not accepted. API key:" : "This server needs an API key:");
+    if (!entered || !entered.trim()) return response;
+    sessionStorage.setItem(KEY_STORE, entered.trim());
+  }
+}
+
 async function errorMessage(response) {
   try {
     const body = await response.json();
@@ -79,7 +96,7 @@ async function refreshStatus() {
 }
 
 async function loadDocuments() {
-  const response = await fetch("/documents");
+  const response = await api("/documents");
   if (!response.ok) return toast(await errorMessage(response), "error");
   renderDocuments(await response.json());
 }
@@ -120,7 +137,7 @@ async function uploadFiles(files) {
   for (const file of files) {
     const form = new FormData();
     form.append("file", file);
-    const response = await fetch("/documents", { method: "POST", body: form });
+    const response = await api("/documents", { method: "POST", body: form });
     if (!response.ok) {
       toast(`${file.name}: ${await errorMessage(response)}`, "error");
       continue;
@@ -134,7 +151,7 @@ async function uploadFiles(files) {
 
 async function deleteDocument(doc) {
   if (!confirm(`Delete “${doc.filename}”?`)) return;
-  const response = await fetch(`/documents/${encodeURIComponent(doc.id)}`, { method: "DELETE" });
+  const response = await api(`/documents/${encodeURIComponent(doc.id)}`, { method: "DELETE" });
   if (!response.ok && response.status !== 404) return toast(await errorMessage(response), "error");
   await loadDocuments();
 }
@@ -279,7 +296,7 @@ async function ask(question) {
   text.classList.add("streaming");
 
   try {
-    const response = await fetch("/ask", {
+    const response = await api("/ask", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ question, stream: true }),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import re
@@ -14,9 +15,10 @@ from pathlib import Path, PurePath
 from typing import Annotated, Any
 
 import anthropic
-from fastapi import FastAPI, File, Request, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, Request, Response, Security, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -35,6 +37,7 @@ from sanad.errors import (
     EmptyDocument,
     OriginalMissing,
     SanadError,
+    Unauthorized,
     UnsupportedDocument,
 )
 from sanad.qa import Answer, DoneEvent, Event, Source, SourcesEvent, TokenEvent, ask_stream
@@ -57,6 +60,7 @@ _ERROR_STATUS: dict[type[SanadError], tuple[int, str]] = {
     EmptyDocument: (status.HTTP_422_UNPROCESSABLE_CONTENT, "empty_document"),
     DocumentNotFound: (status.HTTP_404_NOT_FOUND, "not_found"),
     OriginalMissing: (status.HTTP_409_CONFLICT, "original_missing"),
+    Unauthorized: (status.HTTP_401_UNAUTHORIZED, "unauthorized"),
     AnswerUnavailable: (status.HTTP_502_BAD_GATEWAY, "answer_unavailable"),
 }
 
@@ -298,6 +302,8 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
 
     _add_error_handlers(app)
 
+    protected = [Depends(_key_check(settings.api_key))]
+
     def corpus_of(request: Request) -> Corpus:
         corpus: Corpus = request.app.state.corpus
         return corpus
@@ -326,11 +332,11 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             answerer=request.app.state.answerer.name,
         )
 
-    @app.get("/documents")
+    @app.get("/documents", dependencies=protected)
     def list_documents(request: Request) -> list[DocumentOut]:
         return [DocumentOut.of(d) for d in corpus_of(request).documents()]
 
-    @app.post("/documents", status_code=status.HTTP_201_CREATED)
+    @app.post("/documents", status_code=status.HTTP_201_CREATED, dependencies=protected)
     def upload(
         request: Request, response: Response, file: Annotated[UploadFile, File()]
     ) -> UploadOut:
@@ -341,18 +347,20 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             response.status_code = status.HTTP_200_OK
         return UploadOut(document=DocumentOut.of(document), created=created)
 
-    @app.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+    @app.delete(
+        "/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=protected
+    )
     def delete_document(request: Request, document_id: str) -> Response:
         corpus_of(request).delete(document_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    @app.post("/documents/{document_id}/reindex")
+    @app.post("/documents/{document_id}/reindex", dependencies=protected)
     def reindex_document(request: Request, document_id: str) -> DocumentOut:
         """Extract and index the document again from its kept upload, for
         example after an upgrade that improves a parser."""
         return DocumentOut.of(corpus_of(request).reindex(document_id))
 
-    @app.post("/ask", response_model=AnswerOut)
+    @app.post("/ask", response_model=AnswerOut, dependencies=protected)
     def ask(request: Request, body: AskIn) -> Response:
         events = ask_stream(
             corpus_of(request),
@@ -425,7 +433,10 @@ def _add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(SanadError)
     async def sanad_error(request: Request, exc: SanadError) -> JSONResponse:
         code, name = _ERROR_STATUS.get(type(exc), (500, "internal_error"))
-        return _error(code, name, str(exc), request)
+        response = _error(code, name, str(exc), request)
+        if isinstance(exc, Unauthorized):
+            response.headers["www-authenticate"] = "Bearer"
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -445,6 +456,25 @@ def _add_error_handlers(app: FastAPI) -> None:
         request_id = getattr(request.state, "request_id", None)
         log.error("unhandled error", exc_info=exc, extra={"request_id": request_id})
         return _error(500, "internal_error", "internal error", request)
+
+
+# Declared for the OpenAPI schema; `_key_check` decides whether a key is
+# needed at all.
+_bearer = HTTPBearer(auto_error=False, description="The server's SANAD_API_KEY, when it has one")
+
+
+def _key_check(api_key: str) -> Callable[[HTTPAuthorizationCredentials | None], None]:
+    def require_key(
+        credentials: Annotated[HTTPAuthorizationCredentials | None, Security(_bearer)],
+    ) -> None:
+        if not api_key:
+            return
+        supplied = credentials.credentials if credentials else ""
+        # Constant time, so response timing does not reveal a matching prefix.
+        if not hmac.compare_digest(supplied.encode(), api_key.encode()):
+            raise Unauthorized("missing or wrong API key")
+
+    return require_key
 
 
 _HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}

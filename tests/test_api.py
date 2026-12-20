@@ -293,3 +293,49 @@ def test_reindex_endpoint(client: TestClient, tmp_path: Path, leave_policy_md: b
     assert missing.status_code == 409
     assert missing.json()["error"]["code"] == "original_missing"
     assert client.post("/documents/nope/reindex").status_code == 404
+
+
+class TestApiKey:
+    KEY = "test-key-0123456789abcdef"
+
+    @pytest.fixture
+    def locked(self, tmp_path: Path) -> Iterator[TestClient]:
+        with TestClient(create_app(Settings(data_dir=tmp_path, api_key=self.KEY))) as c:
+            yield c
+
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("GET", "/documents"),
+            ("POST", "/documents"),
+            ("DELETE", "/documents/x"),
+            ("POST", "/documents/x/reindex"),
+            ("POST", "/ask"),
+        ],
+    )
+    @pytest.mark.parametrize("authorization", [None, "Bearer wrong-key", "Basic dXNlcjpwYXNz"])
+    def test_data_routes_need_the_key(
+        self, locked: TestClient, method: str, path: str, authorization: str | None
+    ) -> None:
+        headers = {"authorization": authorization} if authorization else {}
+        response = locked.request(method, path, headers=headers, json={"question": "q"})
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "unauthorized"
+        assert response.headers["www-authenticate"] == "Bearer"
+
+    def test_the_key_opens_them(self, locked: TestClient, leave_policy_md: bytes) -> None:
+        auth = {"authorization": f"Bearer {self.KEY}"}
+        files = {"file": ("leave.md", leave_policy_md, MD)}
+        assert locked.post("/documents", files=files, headers=auth).status_code == 201
+        assert len(locked.get("/documents", headers=auth).json()) == 1
+        answer = locked.post("/ask", json={"question": "كم مدة الإجازة السنوية؟"}, headers=auth)
+        assert answer.status_code == 200
+
+    def test_health_and_the_page_stay_open(self, locked: TestClient) -> None:
+        assert locked.get("/healthz").status_code == 200
+        assert locked.get("/").status_code == 200
+
+    def test_openapi_declares_the_scheme(self, locked: TestClient) -> None:
+        schema = locked.get("/openapi.json").json()
+        assert schema["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
+        assert schema["paths"]["/ask"]["post"]["security"] == [{"HTTPBearer": []}]

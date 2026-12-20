@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -37,6 +37,8 @@ class Settings:
     max_pages: int = 500
     top_k: int = 5
     min_evidence: float = 0.4
+    api_key: str = field(default="", repr=False)
+    """When set, document and question routes need `Authorization: Bearer <key>`."""
     log_level: str = "INFO"
     host: str = "127.0.0.1"
     port: int = 8000
@@ -68,6 +70,8 @@ class Settings:
             raise ValueError("SANAD_DENSE_WEIGHT must be between 0 and 2")
         if not 1 <= settings.top_k <= 20:
             raise ValueError("SANAD_TOP_K must be between 1 and 20")
+        if settings.api_key and len(settings.api_key) < 16:
+            raise ValueError("SANAD_API_KEY must be at least 16 characters")
         if settings.glossary not in ("", "off") and not Path(settings.glossary).is_file():
             raise ValueError(f"SANAD_GLOSSARY: no such file {settings.glossary}")
         return settings
