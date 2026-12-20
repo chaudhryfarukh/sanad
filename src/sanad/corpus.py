@@ -1,0 +1,221 @@
+"""The document collection: ingestion, deletion and hybrid search."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from sanad.embeddings import Embedder
+from sanad.errors import DocumentNotFound
+from sanad.index import BM25, VectorIndex, reciprocal_rank_fusion
+from sanad.ingest.chunking import chunk_pages
+from sanad.ingest.loaders import detect_media_type, extract_pages
+from sanad.store import Document, Store, StoredChunk
+from sanad.text.analysis import analyze, detect_language
+
+log = logging.getLogger(__name__)
+
+SearchMode = Literal["hybrid", "bm25", "dense"]
+
+
+@dataclass(frozen=True, slots=True)
+class Hit:
+    chunk: StoredChunk
+    score: float
+    bm25_rank: int | None
+    dense_rank: int | None
+    coverage: float
+    """Share of the query's content words found in the chunk."""
+    similarity: float
+    """Cosine similarity between query and chunk embeddings."""
+
+    @property
+    def evidence(self) -> float:
+        """How strongly this chunk supports answering at all. Either signal
+        alone can vouch for a chunk: exact terms, or close embeddings."""
+        return max(self.coverage, self.similarity)
+
+
+class Corpus:
+    """Owns the SQLite store and the in-memory indexes derived from it.
+
+    All index state is guarded by one lock. Parsing, chunking and embedding
+    happen outside it, so a large upload does not block searches; only the
+    final commit-and-publish step is serialised. The design assumes a single
+    process: run one worker per data directory.
+    """
+
+    def __init__(
+        self,
+        data_dir: Path,
+        embedder: Embedder,
+        *,
+        chunk_words: int = 120,
+        overlap_words: int = 30,
+        max_pages: int = 500,
+    ) -> None:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        self._embedder = embedder
+        self._chunk_words = chunk_words
+        self._overlap_words = overlap_words
+        self._max_pages = max_pages
+        self._store = Store(data_dir / "sanad.sqlite3")
+        self._vectors_path = data_dir / "vectors.npz"
+        self._lock = threading.RLock()
+        self._chunks: dict[str, StoredChunk] = {}
+        self._bm25 = BM25()
+        self._vectors = self._load()
+
+    @property
+    def embedder_name(self) -> str:
+        return self._embedder.name
+
+    def _load(self) -> VectorIndex:
+        for chunk in self._store.chunks():
+            self._chunks[chunk.id] = chunk
+            self._bm25.add(chunk.id, analyze(chunk.index_text))
+
+        loaded = VectorIndex.load(self._vectors_path)
+        if loaded and loaded[1] == self._embedder.name and loaded[0].dim == self._embedder.dim:
+            vectors, dirty = loaded[0], False
+        else:
+            if loaded:
+                log.info("embedder changed to %s; re-embedding all chunks", self._embedder.name)
+            vectors, dirty = VectorIndex(self._embedder.dim), True
+
+        # The vector file is written after the SQLite commit, so a crash in
+        # between leaves it behind the database; reconcile instead of trusting it.
+        known = set(vectors.keys)
+        stale = known - self._chunks.keys()
+        missing = [c for key, c in self._chunks.items() if key not in known]
+        if stale:
+            vectors.remove(stale)
+        if missing:
+            embedded = self._embedder.embed_documents([c.index_text for c in missing])
+            vectors.add([c.id for c in missing], embedded)
+        if dirty or stale or missing:
+            vectors.save(self._vectors_path, self._embedder.name)
+            log.info("vector index repaired: %d stale, %d embedded", len(stale), len(missing))
+        return vectors
+
+    def close(self) -> None:
+        self._store.close()
+
+    def add(self, filename: str, data: bytes) -> tuple[Document, bool]:
+        """Ingest a file. Returns the document and whether it was new.
+
+        Documents are content-addressed, so uploading the same bytes again
+        (under any filename) returns the existing document untouched.
+        """
+        document_id = hashlib.sha256(data).hexdigest()[:24]
+        existing = self._store.get_document(document_id)
+        if existing:
+            return existing, False
+
+        started = time.perf_counter()
+        media_type = detect_media_type(filename, data)
+        pages = extract_pages(data, media_type, max_pages=self._max_pages)
+        chunks = chunk_pages(
+            document_id, pages, max_words=self._chunk_words, overlap_words=self._overlap_words
+        )
+        stored = [
+            StoredChunk(
+                id=c.id,
+                document_id=document_id,
+                filename=filename,
+                ordinal=c.ordinal,
+                text=c.text,
+                section=c.section,
+                page_start=c.page_start,
+                page_end=c.page_end,
+                lang=c.lang,
+            )
+            for c in chunks
+        ]
+        vectors = self._embedder.embed_documents([c.index_text for c in stored])
+        terms = [analyze(c.index_text) for c in stored]
+        lang = detect_language(" ".join(c.text for c in chunks))
+
+        with self._lock:
+            document = self._store.insert_document(
+                document_id=document_id,
+                filename=filename,
+                media_type=media_type,
+                size_bytes=len(data),
+                page_count=max(p.number for p in pages),
+                lang="en" if lang == "und" else lang,
+                chunks=chunks,
+            )
+            if document is None:
+                # A concurrent request ingested the same bytes while we parsed.
+                return self._require(document_id), False
+            for chunk, groups in zip(stored, terms, strict=True):
+                self._chunks[chunk.id] = chunk
+                self._bm25.add(chunk.id, groups)
+            self._vectors.add([c.id for c in stored], vectors)
+            self._vectors.save(self._vectors_path, self._embedder.name)
+        log.info(
+            "ingested document",
+            extra={
+                "document_id": document_id,
+                "chunks": len(chunks),
+                "pages": document.page_count,
+                "ms": round((time.perf_counter() - started) * 1000),
+            },
+        )
+        return document, True
+
+    def _require(self, document_id: str) -> Document:
+        document = self._store.get_document(document_id)
+        if document is None:
+            raise DocumentNotFound(f"no document with id {document_id}")
+        return document
+
+    def delete(self, document_id: str) -> None:
+        with self._lock:
+            chunk_ids = self._store.delete_document(document_id)
+            for key in chunk_ids:
+                self._chunks.pop(key, None)
+                self._bm25.remove(key)
+            self._vectors.remove(chunk_ids)
+            self._vectors.save(self._vectors_path, self._embedder.name)
+        log.info("deleted document", extra={"document_id": document_id})
+
+    def documents(self) -> list[Document]:
+        return self._store.list_documents()
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {"documents": self._store.count_documents(), "chunks": len(self._chunks)}
+
+    def search(
+        self, query: str, *, k: int = 5, mode: SearchMode = "hybrid", candidates: int = 30
+    ) -> list[Hit]:
+        groups = analyze(query)
+        vector = self._embedder.embed_query(query)
+        with self._lock:
+            lexical: list[str] = []
+            dense: list[str] = []
+            if mode in ("hybrid", "bm25"):
+                lexical = [key for key, _ in self._bm25.search(groups, candidates)]
+            if mode in ("hybrid", "dense"):
+                # A non-positive cosine means no shared features at all.
+                dense = [key for key, s in self._vectors.search(vector, candidates) if s > 0]
+            lexical_rank = {key: rank for rank, key in enumerate(lexical, start=1)}
+            dense_rank = {key: rank for rank, key in enumerate(dense, start=1)}
+            return [
+                Hit(
+                    chunk=self._chunks[key],
+                    score=score,
+                    bm25_rank=lexical_rank.get(key),
+                    dense_rank=dense_rank.get(key),
+                    coverage=self._bm25.coverage(key, groups),
+                    similarity=self._vectors.similarity(key, vector),
+                )
+                for key, score in reciprocal_rank_fusion(lexical, dense)[:k]
+            ]
