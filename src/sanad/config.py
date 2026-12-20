@@ -34,6 +34,8 @@ class Settings:
     reranker: RerankerName = "none"
     cross_encoder_model: str = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
     max_upload_mb: int = 20
+    rate_limit_per_minute: int = 60
+    """Questions, uploads and reindexing per client address; 0 turns it off."""
     max_pages: int = 500
     top_k: int = 5
     min_evidence: float = 0.4
@@ -70,6 +72,8 @@ class Settings:
             raise ValueError("SANAD_DENSE_WEIGHT must be between 0 and 2")
         if not 1 <= settings.top_k <= 20:
             raise ValueError("SANAD_TOP_K must be between 1 and 20")
+        if settings.rate_limit_per_minute < 0:
+            raise ValueError("SANAD_RATE_LIMIT_PER_MINUTE must be 0 (off) or more")
         if settings.api_key and len(settings.api_key) < 16:
             raise ValueError("SANAD_API_KEY must be at least 16 characters")
         if settings.glossary not in ("", "off") and not Path(settings.glossary).is_file():

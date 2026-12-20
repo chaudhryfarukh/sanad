@@ -339,3 +339,42 @@ class TestApiKey:
         schema = locked.get("/openapi.json").json()
         assert schema["components"]["securitySchemes"]["HTTPBearer"]["scheme"] == "bearer"
         assert schema["paths"]["/ask"]["post"]["security"] == [{"HTTPBearer": []}]
+
+
+class TestLimits:
+    def test_questions_are_rate_limited_per_client(self, tmp_path: Path) -> None:
+        settings = Settings(data_dir=tmp_path, rate_limit_per_minute=2)
+        with TestClient(create_app(settings)) as client:
+            statuses = [client.post("/ask", json={"question": "q"}).status_code for _ in range(3)]
+            limited = client.post("/ask", json={"question": "q"})
+            assert client.get("/documents").status_code == 200
+        assert statuses == [200, 200, 429]
+        assert limited.json()["error"]["code"] == "rate_limited"
+        assert limited.headers["retry-after"] == "30"
+
+    def test_requests_without_the_key_do_not_use_the_allowance(self, tmp_path: Path) -> None:
+        key = "k" * 16
+        settings = Settings(data_dir=tmp_path, rate_limit_per_minute=1, api_key=key)
+        with TestClient(create_app(settings)) as client:
+            for _ in range(3):
+                assert client.post("/ask", json={"question": "q"}).status_code == 401
+            ok = client.post(
+                "/ask", json={"question": "q"}, headers={"authorization": f"Bearer {key}"}
+            )
+        assert ok.status_code == 200
+
+    def test_oversized_json_is_refused_before_parsing(self, client: TestClient) -> None:
+        body = json.dumps({"question": "x" * 40_000}).encode()
+        response = client.post("/ask", content=body, headers={"content-type": "application/json"})
+        assert response.status_code == 413
+        assert response.json()["error"]["code"] == "request_too_large"
+
+    def test_json_of_unknown_length_is_refused(self, client: TestClient) -> None:
+        def chunks() -> Iterator[bytes]:
+            yield b'{"question": "annual leave"}'
+
+        response = client.post(
+            "/ask", content=chunks(), headers={"content-type": "application/json"}
+        )
+        assert response.status_code == 411
+        assert response.json()["error"]["code"] == "length_required"
