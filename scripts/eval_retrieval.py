@@ -1,8 +1,9 @@
 """Measure retrieval quality on the bilingual fixture corpus.
 
 Reports hit@k and MRR for BM25 only, dense only and hybrid (RRF) retrieval,
-split by monolingual and cross-lingual questions, and sweeps the decline
-threshold against the unanswerable questions. Prints Markdown tables.
+split into same-language questions (Arabic and English separately) and
+cross-lingual ones, and sweeps the decline threshold against the unanswerable
+questions. Prints Markdown tables.
 
     uv run python scripts/eval_retrieval.py
     uv run python scripts/eval_retrieval.py --embedder st   # needs sanad[st]
@@ -23,7 +24,7 @@ from pathlib import Path
 from sanad.api import build_embedder
 from sanad.config import Settings
 from sanad.corpus import Corpus, SearchMode
-from sanad.text.analysis import normalize
+from sanad.text.analysis import answer_language, normalize
 
 ROOT = Path(__file__).resolve().parent.parent
 MODES: tuple[SearchMode, ...] = ("bm25", "dense", "hybrid")
@@ -38,20 +39,46 @@ class Question:
     evidence: str | None
     kind: str
 
+    @property
+    def subset(self) -> str:
+        if self.kind == "mono":
+            return f"mono-{answer_language(self.question)}"
+        return self.kind
+
+
+SUBSETS = (
+    ("mono-ar", "Same-language, Arabic"),
+    ("mono-en", "Same-language, English"),
+    ("cross", "Cross-lingual"),
+    (None, "All answerable"),
+)
+
 
 def load_questions(path: Path) -> list[Question]:
     with path.open(encoding="utf-8") as fh:
         return [Question(**json.loads(line)) for line in fh if line.strip()]
 
 
-def first_relevant_rank(corpus: Corpus, q: Question, mode: SearchMode) -> int | None:
-    assert q.document is not None
+def is_relevant(q: Question, filename: str, text: str) -> bool:
     assert q.evidence is not None
-    evidence = normalize(q.evidence)
+    return filename == q.document and normalize(q.evidence) in normalize(text)
+
+
+def first_relevant_rank(corpus: Corpus, q: Question, mode: SearchMode) -> int | None:
     for rank, hit in enumerate(corpus.search(q.question, k=DEPTH, mode=mode), start=1):
-        if hit.chunk.filename == q.document and evidence in normalize(hit.chunk.text):
+        if is_relevant(q, hit.chunk.filename, hit.chunk.text):
             return rank
     return None
+
+
+def unfindable(corpus: Corpus, answerable: list[Question]) -> list[Question]:
+    """Questions whose evidence phrase is in no chunk of their document.
+
+    Such a label can never score a hit, so a typo in the question file (or an
+    extraction bug that mangles the phrase) would read as a retrieval failure.
+    """
+    chunks = corpus.chunks()
+    return [q for q in answerable if not any(is_relevant(q, c.filename, c.text) for c in chunks)]
 
 
 def metrics(ranks: list[int | None]) -> dict[str, float]:
@@ -67,8 +94,8 @@ def metrics(ranks: list[int | None]) -> dict[str, float]:
 def print_retrieval_tables(
     answerable: list[Question], ranks: dict[SearchMode, dict[str, int | None]]
 ) -> None:
-    for subset, label in (("mono", "Monolingual"), ("cross", "Cross-lingual"), (None, "All")):
-        chosen = [q for q in answerable if subset is None or q.kind == subset]
+    for subset, label in SUBSETS:
+        chosen = [q for q in answerable if subset is None or q.subset == subset]
         print(f"\n{label} questions (n={len(chosen)})\n")
         print("| Retrieval | hit@1 | hit@3 | hit@5 | MRR@10 |")
         print("|---|---:|---:|---:|---:|")
@@ -85,7 +112,7 @@ def print_decline_sweep(
 ) -> None:
     print(f"\nDecline threshold (hybrid, top {top_k}; default {default})\n")
     print(
-        "| min_evidence | unanswerable declined | monolingual declined | cross-lingual declined |"
+        "| min_evidence | unanswerable declined | same-language declined | cross-lingual declined |"
     )
     print("|---:|---:|---:|---:|")
     groups = [[q for q in questions if q.kind == kind] for kind in ("none", "mono", "cross")]
@@ -104,9 +131,9 @@ def main() -> int:
     parser.add_argument(
         "--fail-under",
         type=float,
-        help="exit non-zero if hybrid hit@5 on monolingual questions is below this",
+        help="exit non-zero if hybrid hit@5 on same-language questions is below this",
     )
-    parser.add_argument("--verbose", action="store_true", help="list misses per mode")
+    parser.add_argument("--verbose", action="store_true", help="ranks and evidence per question")
     args = parser.parse_args()
 
     questions = load_questions(args.questions)
@@ -119,6 +146,12 @@ def main() -> int:
         for path in sorted(args.corpus.iterdir()):
             corpus.add(path.name, path.read_bytes())
         stats = corpus.stats()
+        bad_labels = unfindable(corpus, answerable)
+        if bad_labels:
+            corpus.close()
+            for q in bad_labels:
+                print(f"{q.id}: evidence {q.evidence!r} is not in any chunk of {q.document}")
+            return 2
 
         ranks: dict[SearchMode, dict[str, int | None]] = {m: {} for m in MODES}
         latencies: list[float] = []
@@ -137,7 +170,7 @@ def main() -> int:
     print(f"Corpus: {stats['documents']} documents, {stats['chunks']} chunks")
     print(
         f"Questions: {len(answerable)} answerable "
-        f"({sum(q.kind == 'mono' for q in answerable)} monolingual, "
+        f"({sum(q.kind == 'mono' for q in answerable)} same-language, "
         f"{sum(q.kind == 'cross' for q in answerable)} cross-lingual), "
         f"{len(unanswerable)} unanswerable"
     )
@@ -151,12 +184,13 @@ def main() -> int:
     print_decline_sweep(questions, evidence, args.top_k, settings.min_evidence)
 
     if args.verbose:
-        for mode in MODES:
-            missed = [q for q in answerable if ranks[mode][q.id] is None]
-            print(f"\n{mode} misses: " + ", ".join(f"{q.id} ({q.kind})" for q in missed))
-        print("\nEvidence per question:")
+        print("\nPer question: rank of the first relevant chunk (- = not in top 10)\n")
+        print(f"  {'id':4} {'subset':7} " + " ".join(f"{m:>6}" for m in MODES) + "  evidence")
         for q in questions:
-            print(f"  {q.id} {q.kind:5} {evidence[q.id]:.2f}  {q.question}")
+            cells = " ".join(
+                f"{ranks[m].get(q.id) or '-':>6}" if q.kind != "none" else f"{'':>6}" for m in MODES
+            )
+            print(f"  {q.id:4} {q.subset:7} {cells}  {evidence[q.id]:.2f}  {q.question}")
 
     if args.fail_under is not None:
         mono = metrics([ranks["hybrid"][q.id] for q in answerable if q.kind == "mono"])

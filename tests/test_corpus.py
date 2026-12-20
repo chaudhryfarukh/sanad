@@ -80,6 +80,12 @@ class TestIngest:
         hit = corpus.search("when are laptops replaced", k=1)[0]
         assert (hit.chunk.page_start, hit.chunk.page_end) == (2, 2)
 
+    def test_chunks_are_listed_in_reading_order(self, corpus: Corpus) -> None:
+        document, _ = corpus.add("travel.md", TRAVEL)
+        chunks = corpus.chunks()
+        assert [c.ordinal for c in chunks] == list(range(document.chunk_count))
+        assert chunks[0].section == "Travel policy › Flights"
+
     def test_rejected_upload_leaves_no_trace(self, corpus: Corpus) -> None:
         with pytest.raises(UnsupportedDocument):
             corpus.add("fake.pdf", b"not a pdf")
