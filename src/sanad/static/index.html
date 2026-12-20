@@ -1,1 +1,65 @@
-<!doctype html><title>sanad</title>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sanad · سند</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" lang="ar">سند</span>
+      <div>
+        <h1>sanad</h1>
+        <p class="tagline">Answers that carry their sources · <span lang="ar" dir="rtl">إجابات بمصادرها</span></p>
+      </div>
+    </div>
+    <div class="status" id="status" aria-live="polite"></div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel documents" aria-labelledby="documents-title">
+      <div class="panel-head">
+        <h2 id="documents-title">Documents</h2>
+        <span class="count" id="doc-count"></span>
+      </div>
+      <label class="dropzone" id="dropzone">
+        <input type="file" id="file-input" multiple accept=".pdf,.docx,.txt,.md">
+        <span class="dropzone-title">Drop files or browse</span>
+        <span class="dropzone-hint">PDF, DOCX, TXT, Markdown · Arabic and English</span>
+      </label>
+      <ul class="doc-list" id="doc-list"></ul>
+      <p class="empty" id="doc-empty">No documents yet.</p>
+    </aside>
+
+    <section class="panel ask" aria-labelledby="ask-title">
+      <h2 id="ask-title" class="visually-hidden">Ask</h2>
+      <form id="ask-form" class="ask-form">
+        <textarea id="question" name="question" dir="auto" rows="2" maxlength="2000"
+                  placeholder="Ask about your documents… · اسأل عن مستنداتك…" required></textarea>
+        <button type="submit" id="ask-button">Ask</button>
+      </form>
+      <div class="examples" id="examples" aria-label="Example questions"></div>
+
+      <article class="answer" id="answer" hidden>
+        <div class="answer-meta" id="answer-meta"></div>
+        <div class="answer-text" id="answer-text"></div>
+        <ul class="warnings" id="warnings"></ul>
+        <div class="sources" id="sources-block" hidden>
+          <h3 id="sources-title">Sources</h3>
+          <ol class="source-list" id="source-list"></ol>
+          <details class="also" id="also-block" hidden>
+            <summary>Also retrieved</summary>
+            <ol class="source-list" id="also-list"></ol>
+          </details>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>
