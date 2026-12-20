@@ -1,6 +1,6 @@
 # sanad · سند
 
-[![ci](https://github.com/OWNER/sanad/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/sanad/actions/workflows/ci.yml)
+[![ci](https://github.com/chaudhryfarukh/sanad/actions/workflows/ci.yml/badge.svg)](https://github.com/chaudhryfarukh/sanad/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.12%20%7C%203.13-3776ab)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
