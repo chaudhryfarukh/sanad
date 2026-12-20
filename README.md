@@ -141,6 +141,7 @@ The ones you are most likely to change:
 |---|---|---|
 | `SANAD_ANSWERER` | `extractive` | `extractive` or `claude` |
 | `SANAD_EMBEDDER` | `hashing` | `hashing` (offline) or `st` (sentence-transformers) |
+| `SANAD_QUERY_TRANSLATOR` | `none` | `claude` also searches with Claude's translation of the question |
 | `SANAD_GLOSSARY` | built-in | A file of extra English-Arabic terms, or `off` |
 | `SANAD_DENSE_WEIGHT` | `0.5` | Weight of the embedding ranking in hybrid search (BM25 is 1.0) |
 | `SANAD_RERANKER` | `none` | `proximity` (offline) or `cross-encoder` (sentence-transformers) |

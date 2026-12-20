@@ -6,6 +6,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -22,6 +23,7 @@ from sanad.rerank import Query, Reranker
 from sanad.store import Document, Store, StoredChunk
 from sanad.text.analysis import analyze, answer_language
 from sanad.text.glossary import Glossary
+from sanad.translate import QueryTranslator
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +49,29 @@ class Hit:
         return max(self.coverage, self.similarity)
 
 
+@dataclass(frozen=True, slots=True)
+class _Variant:
+    """One wording of the query, analysed and embedded."""
+
+    groups: list[tuple[str, ...]]
+    vector: Vector
+    translated: Vector | None
+    language: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Ranking:
+    fused: list[tuple[str, float]]
+    lexical_rank: dict[str, int]
+    dense_rank: dict[str, int]
+    similarity: Vector
+    """Cosine similarity of every chunk, by vector row."""
+
+
+def _best_rank(ranks: Iterable[int | None]) -> int | None:
+    return min((r for r in ranks if r is not None), default=None)
+
+
 class Corpus:
     """Owns the SQLite store and the in-memory indexes derived from it.
 
@@ -68,6 +93,7 @@ class Corpus:
         dense_weight: float = 0.5,
         reranker: Reranker | None = None,
         rerank_depth: int = 20,
+        translator: QueryTranslator | None = None,
     ) -> None:
         data_dir.mkdir(parents=True, exist_ok=True)
         self._embedder = embedder
@@ -75,6 +101,7 @@ class Corpus:
         self._dense_weight = dense_weight
         self._reranker = reranker
         self._rerank_depth = rerank_depth
+        self._translator = translator
         self._chunk_words = chunk_words
         self._overlap_words = overlap_words
         self._max_pages = max_pages
@@ -222,50 +249,72 @@ class Corpus:
     def search(
         self, query: str, *, k: int = 5, mode: SearchMode = "hybrid", candidates: int = 30
     ) -> list[Hit]:
-        if self._glossary is None:
-            groups, translations = analyze(query), []
-        else:
-            expansion = self._glossary.expand(query)
-            groups, translations = expansion.groups, expansion.translations
-        vector = self._embedder.embed_query(query)
-        translated = self._embedder.embed_query(" ".join(translations)) if translations else None
+        variants = [self._prepare(query)]
+        if self._translator is not None:
+            # Outside the lock: a model call takes far longer than the search.
+            translation = self._translator.translate(query)
+            if translation and translation != query:
+                variants.append(self._prepare(translation))
         with self._lock:
-            similarity = self._similarity(vector, translated, answer_language(query))
-            lexical: list[str] = []
-            dense: list[str] = []
-            if mode in ("hybrid", "bm25"):
-                lexical = [key for key, _ in self._bm25.search(groups, candidates)]
-            if mode in ("hybrid", "dense"):
-                # A non-positive cosine means no shared features at all.
-                top = self._vectors.top(similarity, candidates)
-                dense = [key for key, s in top if s > 0]
-            lexical_rank = {key: rank for rank, key in enumerate(lexical, start=1)}
-            dense_rank = {key: rank for rank, key in enumerate(dense, start=1)}
-
-            fused = reciprocal_rank_fusion(lexical, dense, weights=(1.0, self._dense_weight))
+            ranked = [self._rank(v, mode, candidates) for v in variants]
+            fused = (
+                ranked[0].fused
+                if len(ranked) == 1
+                else reciprocal_rank_fusion(*([key for key, _ in r.fused] for r in ranked))
+            )
 
             def similarity_of(key: str) -> float:
                 row = self._vectors.row(key)
-                return 0.0 if row is None else float(similarity[row])
+                return 0.0 if row is None else max(float(r.similarity[row]) for r in ranked)
 
+            # With a translated query, a chunk's evidence is the stronger of
+            # the two wordings: each is a fair statement of the question.
             depth = max(k, self._rerank_depth) if self._reranker else k
             hits = [
                 Hit(
                     chunk=self._chunks[key],
                     score=score,
-                    bm25_rank=lexical_rank.get(key),
-                    dense_rank=dense_rank.get(key),
-                    coverage=self._bm25.coverage(key, groups),
+                    bm25_rank=_best_rank(r.lexical_rank.get(key) for r in ranked),
+                    dense_rank=_best_rank(r.dense_rank.get(key) for r in ranked),
+                    coverage=max(self._bm25.coverage(key, v.groups) for v in variants),
                     similarity=similarity_of(key),
                 )
                 for key, score in fused[:depth]
             ]
             if self._reranker is None:
                 return hits
-            distinct = list(dict.fromkeys(groups))
+            distinct = list(dict.fromkeys(variants[0].groups))
             weights = tuple(self._bm25.weight(group) for group in distinct)
         # Outside the lock: a cross-encoder takes far longer than the search.
         return self._reranker.rerank(Query(query, distinct, weights), hits)[:k]
+
+    def _prepare(self, text: str) -> _Variant:
+        """Analyse and embed one wording of the query; needs no lock."""
+        if self._glossary is None:
+            groups, translations = analyze(text), []
+        else:
+            expansion = self._glossary.expand(text)
+            groups, translations = expansion.groups, expansion.translations
+        vector = self._embedder.embed_query(text)
+        translated = self._embedder.embed_query(" ".join(translations)) if translations else None
+        return _Variant(groups, vector, translated, answer_language(text))
+
+    def _rank(self, variant: _Variant, mode: SearchMode, candidates: int) -> _Ranking:
+        similarity = self._similarity(variant.vector, variant.translated, variant.language)
+        lexical: list[str] = []
+        dense: list[str] = []
+        if mode in ("hybrid", "bm25"):
+            lexical = [key for key, _ in self._bm25.search(variant.groups, candidates)]
+        if mode in ("hybrid", "dense"):
+            # A non-positive cosine means no shared features at all.
+            top = self._vectors.top(similarity, candidates)
+            dense = [key for key, s in top if s > 0]
+        return _Ranking(
+            fused=reciprocal_rank_fusion(lexical, dense, weights=(1.0, self._dense_weight)),
+            lexical_rank={key: rank for rank, key in enumerate(lexical, start=1)},
+            dense_rank={key: rank for rank, key in enumerate(dense, start=1)},
+            similarity=similarity,
+        )
 
     def _similarity(self, query: Vector, translated: Vector | None, language: str) -> Vector:
         """Cosine similarity per chunk, comparing each chunk with the question
