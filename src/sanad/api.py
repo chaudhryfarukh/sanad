@@ -38,6 +38,7 @@ from sanad.qa import Answer, DoneEvent, Event, Source, SourcesEvent, TokenEvent,
 from sanad.rerank import CrossEncoderReranker, ProximityReranker, Reranker
 from sanad.store import Document
 from sanad.text.glossary import Glossary
+from sanad.translate import ClaudeTranslator, QueryTranslator
 
 log = logging.getLogger(__name__)
 
@@ -189,6 +190,15 @@ def build_reranker(settings: Settings) -> Reranker | None:
     return None
 
 
+def build_translator(settings: Settings) -> QueryTranslator | None:
+    if settings.query_translator != "claude":
+        return None
+    # Every search waits for the translation, and the glossary still works
+    # without it, so give up sooner than the answerer does.
+    client = anthropic.Anthropic(timeout=min(settings.llm_timeout_s, 10.0), max_retries=1)
+    return ClaudeTranslator(client, model=settings.claude_model)
+
+
 def build_glossary(settings: Settings) -> Glossary | None:
     if settings.glossary == "off":
         return None
@@ -221,6 +231,7 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             glossary=build_glossary(settings),
             dense_weight=settings.dense_weight,
             reranker=build_reranker(settings),
+            translator=build_translator(settings),
         )
         app.state.corpus = corpus
         app.state.answerer = answerer or build_answerer(settings)

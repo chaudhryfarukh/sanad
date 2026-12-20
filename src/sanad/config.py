@@ -11,6 +11,7 @@ from typing import Any, Literal, get_args
 AnswererName = Literal["extractive", "claude"]
 EmbedderName = Literal["hashing", "st"]
 RerankerName = Literal["none", "proximity", "cross-encoder"]
+TranslatorName = Literal["none", "claude"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
 
@@ -24,6 +25,8 @@ class Settings:
     llm_timeout_s: float = 60.0
     embedder: EmbedderName = "hashing"
     st_model: str = "intfloat/multilingual-e5-small"
+    query_translator: TranslatorName = "none"
+    """Also search with a model's translation of the question."""
     glossary: str = ""
     """Empty for the built-in glossary, "off" for none, or a file of extra terms."""
     dense_weight: float = 0.5
@@ -53,6 +56,7 @@ class Settings:
             ("answerer", AnswererName),
             ("embedder", EmbedderName),
             ("reranker", RerankerName),
+            ("query_translator", TranslatorName),
             ("claude_effort", Effort),
         ):
             allowed = get_args(kind)
