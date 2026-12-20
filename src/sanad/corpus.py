@@ -18,6 +18,7 @@ from sanad.errors import DocumentNotFound
 from sanad.index import BM25, VectorIndex, reciprocal_rank_fusion
 from sanad.ingest.chunking import chunk_pages
 from sanad.ingest.loaders import detect_media_type, extract_pages
+from sanad.rerank import Query, Reranker
 from sanad.store import Document, Store, StoredChunk
 from sanad.text.analysis import analyze, answer_language
 from sanad.text.glossary import Glossary
@@ -31,6 +32,7 @@ SearchMode = Literal["hybrid", "bm25", "dense"]
 class Hit:
     chunk: StoredChunk
     score: float
+    """The ranking score: the fusion score, or the re-ranker's if one is set."""
     bm25_rank: int | None
     dense_rank: int | None
     coverage: float
@@ -64,11 +66,15 @@ class Corpus:
         max_pages: int = 500,
         glossary: Glossary | None = None,
         dense_weight: float = 0.5,
+        reranker: Reranker | None = None,
+        rerank_depth: int = 20,
     ) -> None:
         data_dir.mkdir(parents=True, exist_ok=True)
         self._embedder = embedder
         self._glossary = glossary
         self._dense_weight = dense_weight
+        self._reranker = reranker
+        self._rerank_depth = rerank_depth
         self._chunk_words = chunk_words
         self._overlap_words = overlap_words
         self._max_pages = max_pages
@@ -242,7 +248,8 @@ class Corpus:
                 row = self._vectors.row(key)
                 return 0.0 if row is None else float(similarity[row])
 
-            return [
+            depth = max(k, self._rerank_depth) if self._reranker else k
+            hits = [
                 Hit(
                     chunk=self._chunks[key],
                     score=score,
@@ -251,8 +258,14 @@ class Corpus:
                     coverage=self._bm25.coverage(key, groups),
                     similarity=similarity_of(key),
                 )
-                for key, score in fused[:k]
+                for key, score in fused[:depth]
             ]
+            if self._reranker is None:
+                return hits
+            distinct = list(dict.fromkeys(groups))
+            weights = tuple(self._bm25.weight(group) for group in distinct)
+        # Outside the lock: a cross-encoder takes far longer than the search.
+        return self._reranker.rerank(Query(query, distinct, weights), hits)[:k]
 
     def _similarity(self, query: Vector, translated: Vector | None, language: str) -> Vector:
         """Cosine similarity per chunk, comparing each chunk with the question

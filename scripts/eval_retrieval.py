@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from sanad.api import build_embedder
+from sanad.api import build_embedder, build_reranker
 from sanad.config import Settings
 from sanad.corpus import Corpus, SearchMode
 from sanad.text.analysis import answer_language, normalize
@@ -123,7 +123,7 @@ def print_decline_sweep(
         print(f"| {threshold:.2f} | " + " | ".join(cells) + " |")
 
 
-def main() -> int:
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--corpus", type=Path, default=ROOT / "eval" / "corpus")
     parser.add_argument("--questions", type=Path, default=ROOT / "eval" / "questions.jsonl")
@@ -134,6 +134,7 @@ def main() -> int:
     parser.add_argument(
         "--dense-weight", type=float, default=Settings().dense_weight, help="hybrid fusion weight"
     )
+    parser.add_argument("--reranker", choices=["none", "proximity"], default="none")
     parser.add_argument("--top-k", type=int, default=5, help="passages used for the decline check")
     parser.add_argument(
         "--fail-under",
@@ -141,17 +142,25 @@ def main() -> int:
         help="exit non-zero if hybrid hit@5 on same-language questions is below this",
     )
     parser.add_argument("--verbose", action="store_true", help="ranks and evidence per question")
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
 
     questions = load_questions(args.questions)
     answerable = [q for q in questions if q.kind != "none"]
     unanswerable = [q for q in questions if q.kind == "none"]
-    settings = Settings(embedder=args.embedder)
+    settings = Settings(embedder=args.embedder, reranker=args.reranker)
 
     with tempfile.TemporaryDirectory() as tmp:
         glossary = None if args.no_glossary else Glossary.load()
         corpus = Corpus(
-            Path(tmp), build_embedder(settings), glossary=glossary, dense_weight=args.dense_weight
+            Path(tmp),
+            build_embedder(settings),
+            glossary=glossary,
+            dense_weight=args.dense_weight,
+            reranker=build_reranker(settings),
         )
         for path in sorted(args.corpus.iterdir()):
             corpus.add(path.name, path.read_bytes())
@@ -187,6 +196,7 @@ def main() -> int:
     print(f"Embedder: {corpus.embedder_name}")
     print(f"Glossary: {'off' if glossary is None else f'{len(glossary)} terms'}")
     print(f"Hybrid fusion: BM25 weight 1.0, dense weight {args.dense_weight}")
+    print(f"Re-ranker: {args.reranker}")
     print(
         f"Machine: {platform.machine()}, Python {platform.python_version()}; "
         f"median search {statistics.median(latencies):.1f} ms"

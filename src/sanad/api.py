@@ -35,6 +35,7 @@ from sanad.errors import (
     UnsupportedDocument,
 )
 from sanad.qa import Answer, DoneEvent, Event, Source, SourcesEvent, TokenEvent, ask_stream
+from sanad.rerank import CrossEncoderReranker, ProximityReranker, Reranker
 from sanad.store import Document
 from sanad.text.glossary import Glossary
 
@@ -180,6 +181,14 @@ def build_embedder(settings: Settings) -> Embedder:
     return HashingEmbedder()
 
 
+def build_reranker(settings: Settings) -> Reranker | None:
+    if settings.reranker == "proximity":
+        return ProximityReranker()
+    if settings.reranker == "cross-encoder":
+        return CrossEncoderReranker(settings.cross_encoder_model)
+    return None
+
+
 def build_glossary(settings: Settings) -> Glossary | None:
     if settings.glossary == "off":
         return None
@@ -211,6 +220,7 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             max_pages=settings.max_pages,
             glossary=build_glossary(settings),
             dense_weight=settings.dense_weight,
+            reranker=build_reranker(settings),
         )
         app.state.corpus = corpus
         app.state.answerer = answerer or build_answerer(settings)

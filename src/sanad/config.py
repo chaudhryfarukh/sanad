@@ -10,6 +10,7 @@ from typing import Any, Literal, get_args
 
 AnswererName = Literal["extractive", "claude"]
 EmbedderName = Literal["hashing", "st"]
+RerankerName = Literal["none", "proximity", "cross-encoder"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
 
@@ -27,6 +28,8 @@ class Settings:
     """Empty for the built-in glossary, "off" for none, or a file of extra terms."""
     dense_weight: float = 0.5
     """Weight of the embedding ranking against BM25's 1.0 in hybrid fusion."""
+    reranker: RerankerName = "none"
+    cross_encoder_model: str = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
     max_upload_mb: int = 20
     max_pages: int = 500
     top_k: int = 5
@@ -49,6 +52,7 @@ class Settings:
         for name, kind in (
             ("answerer", AnswererName),
             ("embedder", EmbedderName),
+            ("reranker", RerankerName),
             ("claude_effort", Effort),
         ):
             allowed = get_args(kind)
