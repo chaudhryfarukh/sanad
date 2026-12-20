@@ -161,14 +161,29 @@ changes.
 |---|---|---|
 | `POST` | `/documents` | Multipart upload (`file`). 201 when new, 200 when the same bytes were already indexed |
 | `GET` | `/documents` | List documents, newest first |
-| `DELETE` | `/documents/{id}` | Remove a document and its chunks (204) |
+| `DELETE` | `/documents/{id}` | Remove a document, its chunks and its kept upload (204) |
+| `POST` | `/documents/{id}/reindex` | Extract, chunk and embed the document again from its kept upload |
 | `POST` | `/ask` | `{"question", "top_k"?, "stream"?}`. With `stream: true` the response is Server-Sent Events: `sources`, `token`..., `done` |
 | `GET` | `/healthz` | Status, counts, active embedder and answerer |
 
 Errors share one shape, `{"error": {"code", "message"}}`, with 413 for
 oversized uploads, 415 for unsupported or unreadable files, 422 for invalid
-input and empty documents, 404 for unknown ids and 502 when the model call
-fails.
+input and empty documents, 404 for unknown ids, 409 when a document's upload
+was not kept (it was uploaded before v0.2) and 502 when the model call fails.
+
+### Re-indexing
+
+Uploads are kept in `data/originals`, so documents can be rebuilt after an
+upgrade that changes how text is extracted or chunked:
+
+```bash
+uv run sanad reindex            # every document; stop the server first
+uv run sanad reindex <id> ...   # some documents
+```
+
+The server holds its own copy of the index in memory, so while it runs use
+`POST /documents/{id}/reindex` instead. A changed embedder needs neither:
+the server re-embeds at startup.
 
 ## Evaluation
 

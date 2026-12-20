@@ -171,23 +171,7 @@ class Store:
             )
             if cursor.rowcount == 0:
                 return None
-            db.executemany(
-                "INSERT INTO chunks (id, document_id, ordinal, text, section, page_start,"
-                " page_end, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        c.id,
-                        document_id,
-                        c.ordinal,
-                        c.text,
-                        c.section,
-                        c.page_start,
-                        c.page_end,
-                        c.lang,
-                    )
-                    for c in chunks
-                ],
-            )
+            self._insert_chunks(db, document_id, chunks)
         return Document(
             id=document_id,
             filename=filename,
@@ -199,6 +183,27 @@ class Store:
             created_at=created_at,
         )
 
+    def replace_chunks(
+        self, document_id: str, *, page_count: int, lang: str, chunks: Sequence[Chunk]
+    ) -> list[str]:
+        """Swap a document's chunks for a new set in one transaction, so a
+        reader sees either the old chunks or the new ones. Returns the ids of
+        the old chunks."""
+        with self._transaction() as db:
+            old = [
+                row[0]
+                for row in db.execute("SELECT id FROM chunks WHERE document_id = ?", (document_id,))
+            ]
+            updated = db.execute(
+                "UPDATE documents SET page_count = ?, lang = ? WHERE id = ?",
+                (page_count, lang, document_id),
+            )
+            if updated.rowcount == 0:
+                raise DocumentNotFound(f"no document with id {document_id}")
+            db.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
+            self._insert_chunks(db, document_id, chunks)
+        return old
+
     def delete_document(self, document_id: str) -> list[str]:
         """Delete a document and return the ids of the chunks that went with it."""
         with self._transaction() as db:
@@ -209,6 +214,26 @@ class Store:
             if db.execute("DELETE FROM documents WHERE id = ?", (document_id,)).rowcount == 0:
                 raise DocumentNotFound(f"no document with id {document_id}")
         return chunk_ids
+
+    @staticmethod
+    def _insert_chunks(db: sqlite3.Connection, document_id: str, chunks: Sequence[Chunk]) -> None:
+        db.executemany(
+            "INSERT INTO chunks (id, document_id, ordinal, text, section, page_start,"
+            " page_end, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    c.id,
+                    document_id,
+                    c.ordinal,
+                    c.text,
+                    c.section,
+                    c.page_start,
+                    c.page_end,
+                    c.lang,
+                )
+                for c in chunks
+            ],
+        )
 
     def chunks(self) -> Iterator[StoredChunk]:
         rows = self._query(

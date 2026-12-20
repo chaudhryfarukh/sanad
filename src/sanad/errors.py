@@ -21,5 +21,9 @@ class DocumentNotFound(SanadError):
     pass
 
 
+class OriginalMissing(SanadError):
+    """The document's upload was not kept, so it cannot be extracted again."""
+
+
 class AnswerUnavailable(SanadError):
     """The answering backend failed; retrieval itself still works."""

@@ -16,10 +16,10 @@ from typing import Literal
 import numpy as np
 import numpy.typing as npt
 
-from sanad.embeddings import Embedder, Vector
-from sanad.errors import DocumentNotFound
+from sanad.embeddings import Embedder, Matrix, Vector
+from sanad.errors import DocumentNotFound, OriginalMissing
 from sanad.index import BM25, VectorIndex, reciprocal_rank_fusion
-from sanad.ingest.chunking import chunk_pages
+from sanad.ingest.chunking import Chunk, chunk_pages
 from sanad.ingest.loaders import detect_media_type, extract_pages
 from sanad.rerank import Query, Reranker
 from sanad.store import Document, Store, StoredChunk
@@ -49,6 +49,16 @@ class Hit:
         """How strongly this chunk supports answering at all. Either signal
         alone can vouch for a chunk: exact terms, or close embeddings."""
         return max(self.coverage, self.similarity)
+
+
+@dataclass(frozen=True, slots=True)
+class _Parsed:
+    chunks: list[Chunk]
+    stored: list[StoredChunk]
+    terms: list[list[tuple[str, ...]]]
+    vectors: Matrix
+    page_count: int
+    lang: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +195,69 @@ class Corpus:
 
         started = time.perf_counter()
         media_type = detect_media_type(filename, data)
+        parsed = self._parse(document_id, filename, media_type, data)
+        _write_atomically(self._originals / document_id, data)
+        with self._lock:
+            document = self._store.insert_document(
+                document_id=document_id,
+                filename=filename,
+                media_type=media_type,
+                size_bytes=len(data),
+                page_count=parsed.page_count,
+                lang=parsed.lang,
+                chunks=parsed.chunks,
+            )
+            if document is None:
+                # A concurrent request ingested the same bytes while we parsed.
+                return self._require(document_id), False
+            self._publish(parsed)
+        log.info(
+            "ingested document",
+            extra={
+                "document_id": document_id,
+                "chunks": len(parsed.chunks),
+                "pages": document.page_count,
+                "ms": round((time.perf_counter() - started) * 1000),
+            },
+        )
+        return document, True
+
+    def reindex(self, document_id: str) -> Document:
+        """Extract, chunk and embed a document again from its kept upload,
+        with the current parsers, chunk sizes and embedder.
+
+        The new chunks replace the old ones in one database transaction and
+        one index update, so a concurrent search sees one version or the
+        other, never a mix or neither.
+        """
+        document = self._require(document_id)
+        original = self._originals / document_id
+        if not original.exists():
+            raise OriginalMissing(
+                f"{document.filename} was uploaded before uploads were kept; upload it again"
+            )
+        started = time.perf_counter()
+        data = original.read_bytes()
+        parsed = self._parse(document_id, document.filename, document.media_type, data)
+        with self._lock:
+            old = self._store.replace_chunks(
+                document_id, page_count=parsed.page_count, lang=parsed.lang, chunks=parsed.chunks
+            )
+            self._unpublish(old)
+            self._publish(parsed)
+        log.info(
+            "reindexed document",
+            extra={
+                "document_id": document_id,
+                "chunks_before": len(old),
+                "chunks": len(parsed.chunks),
+                "ms": round((time.perf_counter() - started) * 1000),
+            },
+        )
+        return self._require(document_id)
+
+    def _parse(self, document_id: str, filename: str, media_type: str, data: bytes) -> _Parsed:
+        """Everything ingestion computes before touching shared state."""
         pages = extract_pages(data, media_type, max_pages=self._max_pages)
         chunks = chunk_pages(
             document_id, pages, max_words=self._chunk_words, overlap_words=self._overlap_words
@@ -203,44 +276,34 @@ class Corpus:
             )
             for c in chunks
         ]
-        vectors = self._embedder.embed_documents([c.index_text for c in stored])
-        terms = [analyze(c.index_text) for c in stored]
         # A document is mixed if any part is, not only if the whole text is
         # balanced: an Arabic policy with an English annex is mixed.
         languages = {c.lang for c in chunks}
-        lang = languages.pop() if len(languages) == 1 else "mixed"
-
-        original = self._originals / document_id
-        _write_atomically(original, data)
-        with self._lock:
-            document = self._store.insert_document(
-                document_id=document_id,
-                filename=filename,
-                media_type=media_type,
-                size_bytes=len(data),
-                page_count=max(p.number for p in pages),
-                lang=lang,
-                chunks=chunks,
-            )
-            if document is None:
-                # A concurrent request ingested the same bytes while we parsed.
-                return self._require(document_id), False
-            for chunk, groups in zip(stored, terms, strict=True):
-                self._chunks[chunk.id] = chunk
-                self._bm25.add(chunk.id, groups)
-            self._vectors.add([c.id for c in stored], vectors)
-            self._languages = None
-            self._vectors.save(self._vectors_path, self._embedder.name)
-        log.info(
-            "ingested document",
-            extra={
-                "document_id": document_id,
-                "chunks": len(chunks),
-                "pages": document.page_count,
-                "ms": round((time.perf_counter() - started) * 1000),
-            },
+        return _Parsed(
+            chunks=chunks,
+            stored=stored,
+            terms=[analyze(c.index_text) for c in stored],
+            vectors=self._embedder.embed_documents([c.index_text for c in stored]),
+            page_count=max(p.number for p in pages),
+            lang=languages.pop() if len(languages) == 1 else "mixed",
         )
-        return document, True
+
+    def _publish(self, parsed: _Parsed) -> None:
+        """Add parsed chunks to the in-memory indexes; caller holds the lock."""
+        for chunk, groups in zip(parsed.stored, parsed.terms, strict=True):
+            self._chunks[chunk.id] = chunk
+            self._bm25.add(chunk.id, groups)
+        self._vectors.add([c.id for c in parsed.stored], parsed.vectors)
+        self._languages = None
+        self._vectors.save(self._vectors_path, self._embedder.name)
+
+    def _unpublish(self, chunk_ids: list[str]) -> None:
+        """Drop chunks from the in-memory indexes; caller holds the lock."""
+        for key in chunk_ids:
+            self._chunks.pop(key, None)
+            self._bm25.remove(key)
+        self._vectors.remove(chunk_ids)
+        self._languages = None
 
     def _require(self, document_id: str) -> Document:
         document = self._store.get_document(document_id)
@@ -252,11 +315,7 @@ class Corpus:
         with self._lock:
             chunk_ids = self._store.delete_document(document_id)
             (self._originals / document_id).unlink(missing_ok=True)
-            for key in chunk_ids:
-                self._chunks.pop(key, None)
-                self._bm25.remove(key)
-            self._vectors.remove(chunk_ids)
-            self._languages = None
+            self._unpublish(chunk_ids)
             self._vectors.save(self._vectors_path, self._embedder.name)
         log.info("deleted document", extra={"document_id": document_id})
 
