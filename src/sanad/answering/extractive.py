@@ -22,11 +22,14 @@ _CROSS_LANGUAGE_LEAD: dict[AnswerLanguage, str] = {
 
 
 @dataclass(frozen=True, slots=True)
-class _Candidate:
+class _Unit:
+    """A sentence, or a list item read together with the line introducing it."""
+
     passage: int
     position: int
     text: str
-    score: float
+    vocabulary: frozenset[str]
+    lead: int | None  # position of the lead-in ("The limits are:") for list items
 
 
 class ExtractiveAnswerer:
@@ -48,67 +51,77 @@ class ExtractiveAnswerer:
         # Word-sized pieces so the UI renders this the same way as a model stream.
         yield from re.findall(r"\S+\s*", " ".join(parts))
 
-    def _select(self, question: str, passages: Sequence[Passage]) -> list[_Candidate]:
+    def _select(self, question: str, passages: Sequence[Passage]) -> list[_Unit]:
         query = list(dict.fromkeys(analyze(question)))
-        sentences = [
-            (passage.number, position, sentence, set(terms(sentence)))
-            for passage in passages
-            for position, sentence in enumerate(_sentences(passage.text))
-        ]
+        units = [u for passage in passages for u in _units(passage.number, passage.text)]
         # Weight query terms by how rare they are among the retrieved sentences:
         # in "hotel limit in Dubai" the sentence naming Dubai beats the one
         # that only repeats "hotel".
         weights = [
-            math.log(1 + len(sentences) / (1 + sum(_has(group, v) for *_, v in sentences)))
+            math.log(1 + len(units) / (1 + sum(_has(group, u.vocabulary) for u in units)))
             for group in query
         ]
         total = sum(weights) or 1.0
-        candidates: list[_Candidate] = []
-        for number, position, sentence, vocabulary in sentences:
+        scores: dict[tuple[int, int], float] = {}
+        for u in units:
             matched = sum(
-                w for group, w in zip(query, weights, strict=True) if _has(group, vocabulary)
+                w for group, w in zip(query, weights, strict=True) if _has(group, u.vocabulary)
             )
             if matched:
                 # Coverage dominates; retrieval rank only breaks ties.
-                score = matched / total + 0.01 / number
-                candidates.append(_Candidate(number, position, sentence, score))
-        if not candidates and passages:
+                scores[(u.passage, u.position)] = matched / total + 0.01 / u.passage
+        by_key = {(u.passage, u.position): u for u in units}
+        if not scores and passages:
             # Nothing overlaps lexically, yet retrieval judged the top passage
             # relevant (typically a cross-language match from a multilingual
             # embedder). Quote its opening rather than declining.
-            top = passages[0]
-            return [
-                _Candidate(top.number, i, s, 0.0)
-                for i, s in enumerate(_sentences(top.text)[: self._max_sentences])
-            ]
-        ranked = sorted(candidates, key=lambda c: -c.score)
-        best: list[_Candidate] = []
-        for candidate in ranked:
-            if len(best) >= self._max_sentences:
+            return [u for u in units if u.passage == passages[0].number][: self._max_sentences]
+
+        ranked = [by_key[k] for k in sorted(scores, key=lambda k: -scores[k])]
+        chosen: dict[tuple[int, int], _Unit] = {}
+        for unit in ranked:
+            if len(chosen) >= self._max_sentences:
                 break
-            if candidate in best:
-                continue
-            best.append(candidate)
-            if candidate.text.endswith(":"):
-                # A lead-in ("The limits are:") answers nothing on its own, so
-                # it always brings the best-matching line after it, even if
-                # that goes one over the sentence budget.
-                follower = next(
-                    (
-                        c
-                        for c in ranked
-                        if c.passage == candidate.passage and c.position > candidate.position
-                    ),
+            # A list item and its lead-in only make sense together, so either
+            # brings the other, even one over the sentence budget.
+            if unit.lead is not None:
+                chosen.setdefault((unit.passage, unit.lead), by_key[(unit.passage, unit.lead)])
+            chosen.setdefault((unit.passage, unit.position), unit)
+            if unit.text.endswith(":"):
+                item = next(
+                    (u for u in ranked if u.passage == unit.passage and u.lead == unit.position),
                     None,
                 )
-                if follower is not None and follower not in best:
-                    best.append(follower)
-        return sorted(best, key=lambda c: (c.passage, c.position))
+                if item is not None:
+                    chosen.setdefault((item.passage, item.position), item)
+        return [chosen[k] for k in sorted(chosen)]
 
 
-def _sentences(text: str) -> list[str]:
-    return [s for line in text.split("\n") for s in split_sentences(line)]
+_SENTENCE_FINAL = (".", "!", "?", "؟", "…")
 
 
-def _has(group: tuple[str, ...], vocabulary: set[str]) -> bool:
+def _units(passage: int, text: str) -> list[_Unit]:
+    """Sentences of a passage in order. Lines after one ending in a colon
+    are list items until a line ends like a sentence; an item is matched on
+    its own words plus those of the line that introduces it."""
+    units: list[_Unit] = []
+    lead: _Unit | None = None
+    lead_terms: frozenset[str] = frozenset()
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if lead is not None and stripped.endswith(_SENTENCE_FINAL):
+            lead = None
+        for sentence in split_sentences(line):
+            vocabulary = frozenset(terms(sentence))
+            if lead is not None:
+                vocabulary |= lead_terms
+            units.append(
+                _Unit(passage, len(units), sentence, vocabulary, lead.position if lead else None)
+            )
+        if stripped.endswith(":") and units:
+            lead, lead_terms = units[-1], frozenset(terms(line))
+    return units
+
+
+def _has(group: tuple[str, ...], vocabulary: frozenset[str]) -> bool:
     return any(t in vocabulary for t in group)
