@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const EXAMPLES = [
   "كم يوماً للإجازة السنوية وهل يمكن ترحيلها؟",
   "What is the hotel limit in Dubai?",
-  "ماذا أفعل إذا سُرق جهازي؟",
+  "ما مدة فترة التجربة؟",
 ];
 
 const ARABIC = /[\u0600-\u06ff\u0750-\u077f]/g;
@@ -190,10 +190,13 @@ async function* readEvents(response) {
 
 function renderWithCitations(container, text, onCite) {
   const parts = text.split(/\[(\d+)\]/);
+  // Each stretch between citations is its own bidi isolate. Otherwise a
+  // clause number such as "2-1" that follows Arabic text is reordered by the
+  // bidi algorithm and reads "1-2".
   container.replaceChildren(
     ...parts.map((part, i) =>
       i % 2 === 0
-        ? document.createTextNode(part)
+        ? el("span", { dir: container.dir }, part)
         : el("button", { class: "cite", type: "button", title: `Source ${part}`, onclick: () => onCite(Number(part)) }, part),
     ),
   );
