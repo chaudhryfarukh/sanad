@@ -4,6 +4,8 @@ import io
 
 import docx
 
+from sanad.answering.base import Passage
+
 
 def make_pdf(pages: list[str]) -> bytes:
     """A minimal multi-page PDF with one line of Helvetica text per page."""
@@ -51,3 +53,23 @@ def make_docx(blocks: list[tuple[str, str]]) -> bytes:
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()
+
+
+AR_PASSAGE = Passage(
+    number=1,
+    text="يستحق الموظف إجازة سنوية مدتها ٢١ يوماً مدفوعة الأجر. وتزيد إلى ٣٠ يوماً بعد خمس سنوات.",
+    filename="leave.docx",
+    section="الإجازة السنوية",
+    page_start=2,
+    page_end=2,
+    lang="ar",
+)
+EN_PASSAGE = Passage(
+    number=2,
+    text="Business class is allowed on flights longer than six hours. Economy is the default.",
+    filename="travel.md",
+    section="Flights",
+    page_start=1,
+    page_end=3,
+    lang="en",
+)
