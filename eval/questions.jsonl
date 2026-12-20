@@ -29,3 +29,26 @@
 {"id": "q29", "question": "هل تدفع الشركة رسوم مدارس أبناء الموظفين؟", "document": null, "evidence": null, "kind": "none"}
 {"id": "q30", "question": "ما هي سياسة السيارات التي تقدمها الشركة للمديرين؟", "document": null, "evidence": null, "kind": "none"}
 {"id": "q31", "question": "How do I reserve a parking space at headquarters?", "document": null, "evidence": null, "kind": "none"}
+{"id": "q32", "question": "How many days of Hajj leave can I take?", "document": "HR-POL-002-leave-policy-ar.docx", "evidence": "فريضة الحج مدتها عشرة أيام", "kind": "cross"}
+{"id": "q33", "question": "Is sick leave paid in full?", "document": "HR-POL-002-leave-policy-ar.docx", "evidence": "الثلاثون يوماً الأولى", "kind": "cross"}
+{"id": "q34", "question": "How much is the one-off allowance for setting up a home office?", "document": "HR-POL-007-remote-work-ar.pdf", "evidence": "لتجهيز مكتب منزلي", "kind": "cross"}
+{"id": "q35", "question": "What are the core working hours when working from home?", "document": "HR-POL-007-remote-work-ar.pdf", "evidence": "من التاسعة صباحاً حتى الثالثة", "kind": "cross"}
+{"id": "q36", "question": "How far in advance do I have to request annual leave?", "document": "HR-POL-002-leave-policy-ar.docx", "evidence": "قبل أسبوعين على الأقل", "kind": "cross"}
+{"id": "q37", "question": "Do I have to use the VPN when working remotely?", "document": "HR-POL-007-remote-work-ar.pdf", "evidence": "VPN", "kind": "cross"}
+{"id": "q38", "question": "كم بدل السفر اليومي خارج المملكة؟", "document": "FIN-POL-004-travel-and-expenses.md", "evidence": "USD 120 per day outside Saudi Arabia", "kind": "cross"}
+{"id": "q39", "question": "هل يحق لي السفر على درجة رجال الأعمال؟", "document": "FIN-POL-004-travel-and-expenses.md", "evidence": "more than six hours", "kind": "cross"}
+{"id": "q40", "question": "كم التعويض عن كل كيلومتر عند استخدام سيارتي الخاصة؟", "document": "FIN-POL-004-travel-and-expenses.md", "evidence": "0.80 per kilometre", "kind": "cross"}
+{"id": "q41", "question": "متى تصدر بطاقات التأمين الطبي؟", "document": "new-joiner-guide-2026.md", "evidence": "within ten working days", "kind": "cross"}
+{"id": "q42", "question": "How long can probation be extended to?", "document": "new-joiner-guide-2026.md", "evidence": "١٨٠ يوماً", "kind": "cross"}
+{"id": "q43", "question": "ما حد الإقامة الفندقية في الرياض؟", "document": "FIN-POL-004-travel-and-expenses.md", "evidence": "SAR 900 per night", "kind": "cross"}
+{"id": "q44", "question": "من يوافق على الرحلات الدولية؟", "document": "FIN-POL-004-travel-and-expenses.md", "evidence": "head of department", "kind": "cross"}
+{"id": "q45", "question": "مدة إجازة الحج", "document": "HR-POL-002-leave-policy-ar.docx", "evidence": "فريضة الحج مدتها عشرة أيام", "kind": "mono"}
+{"id": "q46", "question": "إجازة الأبوة كم يوم؟", "document": "HR-POL-002-leave-policy-ar.docx", "evidence": "إجازة أبوة مدتها ثلاثة أيام", "kind": "mono"}
+{"id": "q47", "question": "ساعات العمل عن بعد", "document": "HR-POL-007-remote-work-ar.pdf", "evidence": "من التاسعة صباحاً حتى الثالثة", "kind": "mono"}
+{"id": "q48", "question": "Hotel limit in Riyadh", "document": "FIN-POL-004-travel-and-expenses.md", "evidence": "SAR 900 per night", "kind": "mono"}
+{"id": "q49", "question": "car rental rules", "document": "FIN-POL-004-travel-and-expenses.md", "evidence": "compact car", "kind": "mono"}
+{"id": "q50", "question": "What is the overtime pay rate?", "document": null, "evidence": null, "kind": "none"}
+{"id": "q51", "question": "Does the company reimburse visa fees?", "document": null, "evidence": null, "kind": "none"}
+{"id": "q52", "question": "Can I bring my pet to the office?", "document": null, "evidence": null, "kind": "none"}
+{"id": "q53", "question": "ما هو أجر ساعات العمل الإضافية؟", "document": null, "evidence": null, "kind": "none"}
+{"id": "q54", "question": "ما هي فترة الإشعار عند الاستقالة؟", "document": null, "evidence": null, "kind": "none"}
