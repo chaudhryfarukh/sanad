@@ -327,7 +327,7 @@ def build_answerer(settings: Settings) -> Answerer:
             effort=settings.claude_effort,
             max_tokens=settings.claude_max_tokens,
         )
-    return ExtractiveAnswerer()
+    return ExtractiveAnswerer(glossary=build_glossary(settings))
 
 
 def create_app(settings: Settings | None = None, *, answerer: Answerer | None = None) -> FastAPI:

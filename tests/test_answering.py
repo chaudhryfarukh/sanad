@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from sanad.answering.base import DECLINE_MESSAGES, Passage, check_citations, is_decline
 from sanad.answering.extractive import ExtractiveAnswerer
+from sanad.text.glossary import Glossary
 from tests.factories import AR_PASSAGE, EN_PASSAGE
 
 
@@ -39,6 +40,31 @@ class TestCheckCitations:
 class TestExtractive:
     def _answer(self, question: str, passages: list[Passage], lang: str = "en") -> str:
         return "".join(ExtractiveAnswerer().stream(question, passages, lang))  # type: ignore[arg-type]
+
+    def test_a_glossary_finds_the_sentence_in_the_other_language(self) -> None:
+        passage = Passage(
+            number=1,
+            text=(
+                "تسري هذه السياسة على جميع موظفي الشركة. "
+                "يجب الاتصال عبر شبكة VPN الخاصة بالشركة عند العمل عن بعد. "
+                "يستحق الموظف إجازة سنوية مدتها ٢١ يوماً."
+            ),
+            filename="policy-ar.md",
+            section=None,
+            page_start=1,
+            page_end=1,
+            lang="ar",
+        )
+        question = "How many days of annual leave do I get?"
+        with_glossary = ExtractiveAnswerer(max_sentences=1, glossary=Glossary.load())
+        answer = "".join(with_glossary.stream(question, [passage], "en"))
+        assert (
+            answer
+            == "The relevant passage is in Arabic: يستحق الموظف إجازة سنوية مدتها ٢١ يوماً. [1]"
+        )
+        # Without it nothing overlaps, and the passage's opening is quoted.
+        plain = "".join(ExtractiveAnswerer(max_sentences=1).stream(question, [passage], "en"))
+        assert "تسري هذه السياسة" in plain
 
     def test_quotes_the_best_sentence_with_its_citation(self) -> None:
         answer = self._answer(

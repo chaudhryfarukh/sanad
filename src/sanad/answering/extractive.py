@@ -2,6 +2,8 @@
 
 It never paraphrases, so it cannot hallucinate, and it cannot translate: when
 the evidence is in the other language it says so and quotes it as written.
+With a glossary it matches the question's words to sentences in the other
+language through their translations, as retrieval does.
 It is the default when no LLM is configured and the answerer used in tests.
 """
 
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 
 from sanad.answering.base import DECLINE_MESSAGES, AnswerLanguage, Passage
 from sanad.text.analysis import analyze, answer_language, split_sentences, terms
+from sanad.text.glossary import Glossary
 
 _CROSS_LANGUAGE_LEAD: dict[AnswerLanguage, str] = {
     "en": "The relevant passage is in Arabic:",
@@ -35,8 +38,9 @@ class _Unit:
 class ExtractiveAnswerer:
     name = "extractive"
 
-    def __init__(self, max_sentences: int = 2) -> None:
+    def __init__(self, max_sentences: int = 2, glossary: Glossary | None = None) -> None:
         self._max_sentences = max_sentences
+        self._glossary = glossary
 
     def stream(
         self, question: str, passages: Sequence[Passage], language: AnswerLanguage
@@ -52,7 +56,8 @@ class ExtractiveAnswerer:
         yield from re.findall(r"\S+\s*", " ".join(parts))
 
     def _select(self, question: str, passages: Sequence[Passage]) -> list[_Unit]:
-        query = list(dict.fromkeys(analyze(question)))
+        groups = self._glossary.expand(question).groups if self._glossary else analyze(question)
+        query = list(dict.fromkeys(groups))
         units = [u for passage in passages for u in _units(passage.number, passage.text)]
         # Weight query terms by how rare they are among the retrieved sentences:
         # in "hotel limit in Dubai" the sentence naming Dubai beats the one
