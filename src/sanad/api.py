@@ -1,0 +1,380 @@
+"""HTTP API and the static web UI."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path, PurePath
+from typing import Annotated, Any
+
+import anthropic
+from fastapi import FastAPI, File, Request, Response, UploadFile, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+
+from sanad import __version__
+from sanad.answering.base import Answerer
+from sanad.answering.claude import ClaudeAnswerer
+from sanad.answering.extractive import ExtractiveAnswerer
+from sanad.config import Settings
+from sanad.corpus import Corpus
+from sanad.embeddings import Embedder, HashingEmbedder, SentenceTransformerEmbedder
+from sanad.errors import (
+    AnswerUnavailable,
+    DocumentNotFound,
+    DocumentTooLarge,
+    EmptyDocument,
+    SanadError,
+    UnsupportedDocument,
+)
+from sanad.qa import Answer, DoneEvent, Event, Source, SourcesEvent, TokenEvent, ask_stream
+from sanad.store import Document
+
+log = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).parent / "static"
+_READ_CHUNK = 1024 * 1024
+# Multipart framing around the file; generous so honest uploads near the
+# limit are not rejected by the Content-Length pre-check.
+_MULTIPART_OVERHEAD = 64 * 1024
+
+_ERROR_STATUS: dict[type[SanadError], tuple[int, str]] = {
+    UnsupportedDocument: (status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "unsupported_document"),
+    DocumentTooLarge: (status.HTTP_413_CONTENT_TOO_LARGE, "document_too_large"),
+    EmptyDocument: (status.HTTP_422_UNPROCESSABLE_CONTENT, "empty_document"),
+    DocumentNotFound: (status.HTTP_404_NOT_FOUND, "not_found"),
+    AnswerUnavailable: (status.HTTP_502_BAD_GATEWAY, "answer_unavailable"),
+}
+
+
+class DocumentOut(BaseModel):
+    id: str
+    filename: str
+    media_type: str
+    size_bytes: int
+    page_count: int
+    chunk_count: int
+    lang: str
+    created_at: datetime
+
+    @classmethod
+    def of(cls, document: Document) -> DocumentOut:
+        return cls(
+            id=document.id,
+            filename=document.filename,
+            media_type=document.media_type,
+            size_bytes=document.size_bytes,
+            page_count=document.page_count,
+            chunk_count=document.chunk_count,
+            lang=document.lang,
+            created_at=document.created_at,
+        )
+
+
+class UploadOut(BaseModel):
+    document: DocumentOut
+    created: bool
+
+
+class SourceOut(BaseModel):
+    n: int
+    cited: bool
+    document_id: str
+    chunk_id: str
+    filename: str
+    section: str | None
+    page_start: int
+    page_end: int
+    lang: str
+    text: str
+    score: float
+    coverage: float
+    similarity: float
+    bm25_rank: int | None
+    dense_rank: int | None
+
+    @classmethod
+    def of(cls, source: Source) -> SourceOut:
+        hit, chunk = source.hit, source.hit.chunk
+        return cls(
+            n=source.number,
+            cited=source.cited,
+            document_id=chunk.document_id,
+            chunk_id=chunk.id,
+            filename=chunk.filename,
+            section=chunk.section,
+            page_start=chunk.page_start,
+            page_end=chunk.page_end,
+            lang=chunk.lang,
+            text=chunk.text,
+            score=round(hit.score, 5),
+            coverage=round(hit.coverage, 3),
+            similarity=round(hit.similarity, 3),
+            bm25_rank=hit.bm25_rank,
+            dense_rank=hit.dense_rank,
+        )
+
+
+class AnswerOut(BaseModel):
+    question: str
+    language: str
+    answer: str
+    declined: bool
+    decline_reason: str | None
+    citations: list[int]
+    sources: list[SourceOut]
+    warnings: list[str]
+    answerer: str
+    timings_ms: dict[str, int]
+
+    @classmethod
+    def of(cls, answer: Answer) -> AnswerOut:
+        return cls(
+            question=answer.question,
+            language=answer.language,
+            answer=answer.text,
+            declined=answer.declined,
+            decline_reason=answer.decline_reason,
+            citations=[s.number for s in answer.citations],
+            sources=[SourceOut.of(s) for s in answer.sources],
+            warnings=answer.warnings,
+            answerer=answer.answerer,
+            timings_ms=answer.timings_ms,
+        )
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    top_k: int | None = Field(default=None, ge=1, le=20)
+    stream: bool = False
+
+    @field_validator("question")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("question must not be blank")
+        return value
+
+
+class HealthOut(BaseModel):
+    status: str
+    version: str
+    documents: int
+    chunks: int
+    embedder: str
+    answerer: str
+
+
+def build_embedder(settings: Settings) -> Embedder:
+    if settings.embedder == "st":
+        return SentenceTransformerEmbedder(settings.st_model)
+    return HashingEmbedder()
+
+
+def build_answerer(settings: Settings) -> Answerer:
+    if settings.answerer == "claude":
+        # Credentials resolve the SDK's usual way: ANTHROPIC_API_KEY, or a
+        # profile from `ant auth login`.
+        client = anthropic.Anthropic(timeout=settings.llm_timeout_s, max_retries=2)
+        return ClaudeAnswerer(
+            client,
+            model=settings.claude_model,
+            effort=settings.claude_effort,
+            max_tokens=settings.claude_max_tokens,
+        )
+    return ExtractiveAnswerer()
+
+
+def create_app(settings: Settings | None = None, *, answerer: Answerer | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        corpus = Corpus(settings.data_dir, build_embedder(settings), max_pages=settings.max_pages)
+        app.state.corpus = corpus
+        app.state.answerer = answerer or build_answerer(settings)
+        log.info(
+            "sanad ready",
+            extra={
+                "embedder": corpus.embedder_name,
+                "answerer": app.state.answerer.name,
+                **corpus.stats(),
+            },
+        )
+        try:
+            yield
+        finally:
+            corpus.close()
+
+    app = FastAPI(title="sanad", version=__version__, lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.middleware("http")
+    async def observe(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+        started = time.perf_counter()
+        if (
+            request.method == "POST"
+            and request.url.path == "/documents"
+            and _declared_length(request) > settings.max_upload_bytes + _MULTIPART_OVERHEAD
+        ):
+            # Reject before Starlette spools the body to disk.
+            rejected = _error(
+                413, "document_too_large", f"uploads are limited to {settings.max_upload_mb} MB"
+            )
+            rejected.headers["x-request-id"] = request_id
+            return rejected
+        response = await call_next(request)
+        response.headers["x-request-id"] = request_id
+        response.headers["x-content-type-options"] = "nosniff"
+        log.info(
+            "request",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "ms": round((time.perf_counter() - started) * 1000),
+            },
+        )
+        return response
+
+    @app.exception_handler(SanadError)
+    async def sanad_error(request: Request, exc: SanadError) -> JSONResponse:
+        code, name = _ERROR_STATUS.get(type(exc), (500, "internal_error"))
+        return _error(code, name, str(exc))
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc'][1:]) or 'body'}: {e['msg']}" for e in exc.errors()
+        )
+        return _error(422, "invalid_request", problems)
+
+    def corpus_of(request: Request) -> Corpus:
+        corpus: Corpus = request.app.state.corpus
+        return corpus
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            headers={
+                "content-security-policy": (
+                    "default-src 'self'; img-src 'self' data:; object-src 'none'; "
+                    "base-uri 'none'; frame-ancestors 'none'"
+                )
+            },
+        )
+
+    @app.get("/healthz")
+    def healthz(request: Request) -> HealthOut:
+        stats = corpus_of(request).stats()
+        return HealthOut(
+            status="ok",
+            version=__version__,
+            documents=stats["documents"],
+            chunks=stats["chunks"],
+            embedder=corpus_of(request).embedder_name,
+            answerer=request.app.state.answerer.name,
+        )
+
+    @app.get("/documents")
+    def list_documents(request: Request) -> list[DocumentOut]:
+        return [DocumentOut.of(d) for d in corpus_of(request).documents()]
+
+    @app.post("/documents", status_code=status.HTTP_201_CREATED)
+    def upload(
+        request: Request, response: Response, file: Annotated[UploadFile, File()]
+    ) -> UploadOut:
+        data = _read_limited(file, settings.max_upload_bytes)
+        filename = _safe_filename(file.filename)
+        document, created = corpus_of(request).add(filename, data)
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        return UploadOut(document=DocumentOut.of(document), created=created)
+
+    @app.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_document(request: Request, document_id: str) -> Response:
+        corpus_of(request).delete(document_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post("/ask", response_model=AnswerOut)
+    def ask(request: Request, body: AskIn) -> Response:
+        events = ask_stream(
+            corpus_of(request),
+            request.app.state.answerer,
+            body.question,
+            top_k=body.top_k or settings.top_k,
+            min_evidence=settings.min_evidence,
+        )
+        if body.stream:
+            return StreamingResponse(
+                _sse(events),
+                media_type="text/event-stream",
+                headers={"cache-control": "no-cache", "x-accel-buffering": "no"},
+            )
+        for event in events:
+            if isinstance(event, DoneEvent):
+                return JSONResponse(AnswerOut.of(event.answer).model_dump(mode="json"))
+        raise AssertionError("ask_stream ended without a DoneEvent")
+
+    return app
+
+
+def _declared_length(request: Request) -> int:
+    declared = request.headers.get("content-length", "")
+    return int(declared) if declared.isdigit() else 0
+
+
+def _read_limited(file: UploadFile, limit: int) -> bytes:
+    """Read an upload, refusing as soon as it exceeds `limit` bytes; the
+    Content-Length check alone is not enough for chunked requests."""
+    buffer = bytearray()
+    while chunk := file.file.read(_READ_CHUNK):
+        buffer += chunk
+        if len(buffer) > limit:
+            raise DocumentTooLarge(f"uploads are limited to {limit // (1024 * 1024)} MB")
+    return bytes(buffer)
+
+
+def _safe_filename(name: str | None) -> str:
+    """Display name for an upload: no directories, no control characters."""
+    base = PurePath((name or "").replace("\\", "/")).name
+    cleaned = "".join(ch for ch in base if ch.isprintable()).strip()
+    if not cleaned:
+        raise UnsupportedDocument("upload has no filename")
+    return cleaned[:255]
+
+
+def _sse(events: Iterator[Event]) -> Iterator[str]:
+    def frame(event: str, data: Any) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    try:
+        for event in events:
+            if isinstance(event, SourcesEvent):
+                sources = [SourceOut.of(s).model_dump(mode="json") for s in event.sources]
+                yield frame("sources", {"sources": sources})
+            elif isinstance(event, TokenEvent):
+                yield frame("token", {"text": event.text})
+            else:
+                yield frame("done", AnswerOut.of(event.answer).model_dump(mode="json"))
+    except AnswerUnavailable as exc:
+        # Headers are already sent, so the failure travels as an event.
+        log.warning("answer failed mid-stream", extra={"error": str(exc)})
+        yield frame("error", {"code": "answer_unavailable", "message": str(exc)})
+
+
+def _error(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status_code)

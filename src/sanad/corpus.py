@@ -16,7 +16,7 @@ from sanad.index import BM25, VectorIndex, reciprocal_rank_fusion
 from sanad.ingest.chunking import chunk_pages
 from sanad.ingest.loaders import detect_media_type, extract_pages
 from sanad.store import Document, Store, StoredChunk
-from sanad.text.analysis import analyze, detect_language
+from sanad.text.analysis import analyze
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +139,10 @@ class Corpus:
         ]
         vectors = self._embedder.embed_documents([c.index_text for c in stored])
         terms = [analyze(c.index_text) for c in stored]
-        lang = detect_language(" ".join(c.text for c in chunks))
+        # A document is mixed if any part is, not only if the whole text is
+        # balanced: an Arabic policy with an English annex is mixed.
+        languages = {c.lang for c in chunks}
+        lang = languages.pop() if len(languages) == 1 else "mixed"
 
         with self._lock:
             document = self._store.insert_document(
@@ -148,7 +151,7 @@ class Corpus:
                 media_type=media_type,
                 size_bytes=len(data),
                 page_count=max(p.number for p in pages),
-                lang="en" if lang == "und" else lang,
+                lang=lang,
                 chunks=chunks,
             )
             if document is None:
