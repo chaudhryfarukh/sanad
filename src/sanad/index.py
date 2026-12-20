@@ -66,6 +66,10 @@ class BM25:
         n = len(self._tf)
         return math.log(1.0 + (n - df + 0.5) / (df + 0.5))
 
+    def _group_idf(self, group: tuple[str, ...]) -> float:
+        seen = [term for term in group if term in self._postings]
+        return max(self._idf(term) for term in seen or group)
+
     def search(self, query: TermGroups, k: int) -> list[tuple[str, float]]:
         if not self._tf:
             return []
@@ -94,12 +98,16 @@ class BM25:
         "housing allowance policy for employees" as well covered by the
         internet-allowance paragraph. A query term the corpus has never seen
         gets the highest weight, so its absence counts the most.
+
+        A token's weight comes from the readings the corpus contains: an
+        alternative stem or a translation that never occurs says nothing
+        about how rare the word is.
         """
         groups = list(dict.fromkeys(query))
         tf = self._tf.get(key)
         if not groups or tf is None:
             return 0.0
-        weights = [max(self._idf(term) for term in group) for group in groups]
+        weights = [self._group_idf(group) for group in groups]
         matched = sum(
             w for w, group in zip(weights, groups, strict=True) if any(t in tf for t in group)
         )

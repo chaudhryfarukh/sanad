@@ -71,6 +71,12 @@ class TestBM25:
         assert misses_rare < misses_common
 
 
+    def test_readings_missing_from_the_corpus_do_not_change_coverage(self, bm25: BM25) -> None:
+        query = analyze("hotel Riyadh Jeddah")
+        with_alternatives = [(*group, "unseen-reading") for group in query]
+        assert bm25.coverage("hotel", with_alternatives) == bm25.coverage("hotel", query)
+
+
 class TestVectorIndex:
     def _unit(self, *values: float) -> np.ndarray:
         v = np.array(values, dtype=np.float32)
