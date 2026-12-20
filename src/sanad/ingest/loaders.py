@@ -22,6 +22,7 @@ import pypdf.errors
 from docx.table import Table
 
 from sanad.errors import DocumentTooLarge, EmptyDocument, UnsupportedDocument
+from sanad.ingest import bidi
 
 MEDIA_TYPES = {
     ".pdf": "application/pdf",
@@ -104,7 +105,10 @@ def _pdf_pages(data: bytes, max_pages: int) -> list[Page]:
             raise UnsupportedDocument("PDF is password protected")
         if len(reader.pages) > max_pages:
             raise DocumentTooLarge(f"PDF has {len(reader.pages)} pages; the limit is {max_pages}")
-        return [Page(i, page.extract_text() or "") for i, page in enumerate(reader.pages, 1)]
+        return [
+            Page(i, bidi.repair(page.extract_text() or ""))
+            for i, page in enumerate(reader.pages, 1)
+        ]
     except pypdf.errors.PdfReadError as exc:
         raise UnsupportedDocument(f"could not read PDF: {exc}") from exc
 

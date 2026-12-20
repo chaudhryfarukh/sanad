@@ -7,6 +7,8 @@ set CHROME to the browser binary if it is not on the default path.
 
 A line containing only `---` in a source marks a page break, and a block of
 `| cell | cell |` lines becomes a table.
+
+It also builds the PDF test fixtures in tests/fixtures.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from docx.text.paragraph import Paragraph
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "eval" / "sources"
 CORPUS = ROOT / "eval" / "corpus"
+TEST_FIXTURES = ROOT / "tests" / "fixtures"
 
 
 FIXTURES = {
@@ -99,8 +102,16 @@ def _add_table(document: DocxDocument, rows: list[list[str]]) -> None:
                 _right_to_left(paragraph)
 
 
+_STYLE = """
+@page { size: A4; margin: 25mm 22mm; }
+body { font-family: "DejaVu Sans", sans-serif; font-size: 12pt; line-height: 1.7; }
+h1 { font-size: 20pt; } h2 { font-size: 14pt; margin-top: 18pt; }
+.break { break-after: page; }
+td { border: 1px solid #999; padding: 3pt 8pt; } table { border-collapse: collapse; }
+"""
+
+
 def build_pdf(source: Path, target: Path) -> None:
-    chrome = os.environ.get("CHROME") or shutil.which("chromium") or "/opt/pw-browsers/chromium"
     body = []
     for kind, text in blocks(source.read_text(encoding="utf-8")):
         if kind == "pagebreak":
@@ -114,14 +125,33 @@ def build_pdf(source: Path, target: Path) -> None:
         else:
             tag = "p" if kind == "p" else kind
             body.append(f"<{tag}>{html.escape(text)}</{tag}>")
+    print_pdf("".join(body), target)
+
+
+# Forcing left-to-right layout makes Chromium write the Arabic glyphs in the
+# order they are read, which is what producers that store text in logical
+# order do. pypdf then reverses every Arabic run (see sanad.ingest.bidi).
+LOGICAL_ORDER_PAGE = """
+<h1 class="logical">سياسة الإجازات (الإصدار الثاني)</h1>
+<p class="logical">يستحق الموظف إجازة سنوية مدتها 21 يوماً عن كل سنة خدمة.</p>
+<p class="logical">يُقدَّم الطلب عبر نظام Workday قبل أسبوعين على الأقل.</p>
+<p class="logical">يُصرف بدل إنترنت شهري قدره 200 ريال للموظفين المعتمدين.</p>
+"""
+
+
+def build_logical_order_pdf(target: Path) -> None:
+    style = (
+        ".logical { direction: ltr; unicode-bidi: bidi-override; text-align: right;"
+        ' font-feature-settings: "liga" 0, "rlig" 0; }'
+    )
+    print_pdf(LOGICAL_ORDER_PAGE, target, extra_style=style)
+
+
+def print_pdf(body: str, target: Path, extra_style: str = "") -> None:
+    chrome = os.environ.get("CHROME") or shutil.which("chromium") or "/opt/pw-browsers/chromium"
     page = f"""<!doctype html>
-<html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>
-@page {{ size: A4; margin: 25mm 22mm; }}
-body {{ font-family: "DejaVu Sans", sans-serif; font-size: 12pt; line-height: 1.7; }}
-h1 {{ font-size: 20pt; }} h2 {{ font-size: 14pt; margin-top: 18pt; }}
-.break {{ break-after: page; }}
-td {{ border: 1px solid #999; padding: 3pt 8pt; }} table {{ border-collapse: collapse; }}
-</style></head><body>{"".join(body)}</body></html>"""
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>{_STYLE}{extra_style}</style>
+</head><body>{body}</body></html>"""
     with tempfile.TemporaryDirectory() as tmp:
         page_path = Path(tmp) / "page.html"
         page_path.write_text(page, encoding="utf-8")
@@ -147,10 +177,12 @@ td {{ border: 1px solid #999; padding: 3pt 8pt; }} table {{ border-collapse: col
 
 def main() -> None:
     CORPUS.mkdir(parents=True, exist_ok=True)
+    TEST_FIXTURES.mkdir(parents=True, exist_ok=True)
     for source, target in FIXTURES.items():
         build = build_docx if target.endswith(".docx") else build_pdf
         build(SOURCES / source, CORPUS / target)
-    for path in sorted(CORPUS.iterdir()):
+    build_logical_order_pdf(TEST_FIXTURES / "arabic-logical-order.pdf")
+    for path in [*sorted(CORPUS.iterdir()), *sorted(TEST_FIXTURES.iterdir())]:
         print(f"{path.relative_to(ROOT)}  {path.stat().st_size:>7} bytes")
 
 
