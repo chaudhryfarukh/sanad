@@ -103,5 +103,24 @@ class TestExtractive:
         answer = self._answer("What is the nightly limit in Dubai?", passages)
         assert answer.endswith("The nightly limits are: [2] Dubai: AED 950 [2]")
 
+    def test_list_items_are_read_with_their_lead_in(self) -> None:
+        # The Dubai line shares only "Dubai" with the question; its lead-in
+        # supplies "hotel" and "limit".
+        passage = Passage(
+            number=1,
+            text=(
+                "Book hotels through the desk. The nightly limits are:\n"
+                "Riyadh: SAR 900\nDubai: AED 950\n"
+                "A stay above the limit needs approval."
+            ),
+            filename="travel.md",
+            section=None,
+            page_start=1,
+            page_end=1,
+            lang="en",
+        )
+        answer = self._answer("What is the hotel limit in Dubai?", [passage])
+        assert answer == "The nightly limits are: [1] Dubai: AED 950 [1]"
+
     def test_declines_without_passages(self) -> None:
         assert self._answer("anything", []) == DECLINE_MESSAGES["en"]
