@@ -70,6 +70,68 @@ def test_request_id_is_echoed(client: TestClient) -> None:
     )
 
 
+def test_unusual_request_ids_are_replaced(client: TestClient) -> None:
+    for sent in ("a" * 65, "<script>", "id with spaces"):
+        echoed = client.get("/healthz", headers={"x-request-id": sent}).headers["x-request-id"]
+        assert echoed != sent
+        assert len(echoed) == 16
+
+
+class TestErrors:
+    @pytest.mark.parametrize(
+        ("method", "path", "status", "code"),
+        [
+            ("GET", "/nope", 404, "not_found"),
+            ("PUT", "/documents", 405, "method_not_allowed"),
+            ("DELETE", "/documents/nope", 404, "not_found"),
+        ],
+    )
+    def test_every_error_has_one_shape(
+        self, client: TestClient, method: str, path: str, status: int, code: str
+    ) -> None:
+        response = client.request(method, path, headers={"x-request-id": "req-1"})
+        assert response.status_code == status
+        assert response.json()["error"]["code"] == code
+        assert response.json()["error"]["request_id"] == "req-1"
+        assert response.headers["x-request-id"] == "req-1"
+
+    def test_method_not_allowed_lists_the_allowed_methods(self, client: TestClient) -> None:
+        assert "GET" in client.put("/documents").headers["allow"]
+
+    def test_malformed_json(self, client: TestClient) -> None:
+        response = client.post(
+            "/ask", content=b"{bad", headers={"content-type": "application/json"}
+        )
+        assert response.status_code == 422
+        assert response.json()["error"]["message"] == "body: not valid JSON"
+
+    def test_a_crash_answers_500_without_details(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class Crashing:
+            name = "crashing"
+
+            def stream(
+                self, question: str, passages: Sequence[Passage], language: AnswerLanguage
+            ) -> Iterator[str]:
+                raise RuntimeError("secret internals")
+
+        app = create_app(Settings(data_dir=tmp_path), answerer=Crashing())
+        with TestClient(app, raise_server_exceptions=False) as client:
+            upload(client, "leave.md", b"Annual leave is 21 days.")
+            response = client.post(
+                "/ask", json={"question": "annual leave days"}, headers={"x-request-id": "r9"}
+            )
+        assert response.status_code == 500
+        assert response.json() == {
+            "error": {"code": "internal_error", "message": "internal error", "request_id": "r9"}
+        }
+        assert response.headers["x-request-id"] == "r9"
+        (record,) = [r for r in caplog.records if r.message == "unhandled error"]
+        assert getattr(record, "request_id", None) == "r9"
+        assert "secret internals" in caplog.text
+
+
 class TestDocuments:
     def test_upload_list_delete(self, client: TestClient, leave_policy_md: bytes) -> None:
         created = upload(client, "leave.md", leave_policy_md)

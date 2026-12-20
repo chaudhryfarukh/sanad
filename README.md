@@ -166,7 +166,9 @@ changes.
 | `POST` | `/ask` | `{"question", "top_k"?, "stream"?}`. With `stream: true` the response is Server-Sent Events: `sources`, `token`..., `done` |
 | `GET` | `/healthz` | Status, counts, active embedder and answerer |
 
-Errors share one shape, `{"error": {"code", "message"}}`, with 413 for
+Every error, including unknown routes and server faults, has one shape:
+`{"error": {"code", "message", "request_id"}}`. The request id is also in
+the `x-request-id` header and in the server log line for the request. 413 is for
 oversized uploads, 415 for unsupported or unreadable files, 422 for invalid
 input and empty documents, 404 for unknown ids, 409 when a document's upload
 was not kept (it was uploaded before v0.2) and 502 when the model call fails.
