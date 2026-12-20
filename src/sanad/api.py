@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -18,6 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sanad import __version__
 from sanad.answering.base import Answerer
@@ -261,7 +263,11 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
     async def observe(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+        request_id = request.headers.get("x-request-id", "")
+        if not _REQUEST_ID.fullmatch(request_id):
+            # Client ids end up in logs and responses; accept only plain ones.
+            request_id = uuid.uuid4().hex[:16]
+        request.state.request_id = request_id
         started = time.perf_counter()
         if (
             request.method == "POST"
@@ -269,11 +275,12 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
             and _declared_length(request) > settings.max_upload_bytes + _MULTIPART_OVERHEAD
         ):
             # Reject before Starlette spools the body to disk.
-            rejected = _error(
-                413, "document_too_large", f"uploads are limited to {settings.max_upload_mb} MB"
+            return _error(
+                413,
+                "document_too_large",
+                f"uploads are limited to {settings.max_upload_mb} MB",
+                request,
             )
-            rejected.headers["x-request-id"] = request_id
-            return rejected
         response = await call_next(request)
         response.headers["x-request-id"] = request_id
         response.headers["x-content-type-options"] = "nosniff"
@@ -289,17 +296,7 @@ def create_app(settings: Settings | None = None, *, answerer: Answerer | None = 
         )
         return response
 
-    @app.exception_handler(SanadError)
-    async def sanad_error(request: Request, exc: SanadError) -> JSONResponse:
-        code, name = _ERROR_STATUS.get(type(exc), (500, "internal_error"))
-        return _error(code, name, str(exc))
-
-    @app.exception_handler(RequestValidationError)
-    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        problems = "; ".join(
-            f"{'.'.join(str(p) for p in e['loc'][1:]) or 'body'}: {e['msg']}" for e in exc.errors()
-        )
-        return _error(422, "invalid_request", problems)
+    _add_error_handlers(app)
 
     def corpus_of(request: Request) -> Corpus:
         corpus: Corpus = request.app.state.corpus
@@ -422,5 +419,57 @@ def _sse(events: Iterator[Event]) -> Iterator[str]:
         yield frame("error", {"code": "answer_unavailable", "message": str(exc)})
 
 
-def _error(status_code: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status_code)
+def _add_error_handlers(app: FastAPI) -> None:
+    # Every failure, including unknown routes and crashes, answers with the
+    # same {"error": {...}} shape, so clients need one error path.
+    @app.exception_handler(SanadError)
+    async def sanad_error(request: Request, exc: SanadError) -> JSONResponse:
+        code, name = _ERROR_STATUS.get(type(exc), (500, "internal_error"))
+        return _error(code, name, str(exc), request)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return _error(422, "invalid_request", _describe(exc), request)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        name = _HTTP_CODES.get(exc.status_code, "http_error")
+        response = _error(exc.status_code, name, str(exc.detail).lower(), request)
+        response.headers.update(exc.headers or {})
+        return response
+
+    @app.exception_handler(Exception)
+    async def crash(request: Request, exc: Exception) -> JSONResponse:
+        # The client gets only the request id; the log has the traceback
+        # under the same id.
+        request_id = getattr(request.state, "request_id", None)
+        log.error("unhandled error", exc_info=exc, extra={"request_id": request_id})
+        return _error(500, "internal_error", "internal error", request)
+
+
+_HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def _describe(exc: RequestValidationError) -> str:
+    problems = []
+    for e in exc.errors():
+        if e["type"] == "json_invalid":
+            problems.append("body: not valid JSON")
+            continue
+        where = ".".join(str(p) for p in e["loc"][1:]) or "body"
+        problems.append(f"{where}: {e['msg']}")
+    return "; ".join(problems)
+
+
+def _error(
+    status_code: int, code: str, message: str, request: Request | None = None
+) -> JSONResponse:
+    error = {"code": code, "message": message}
+    request_id = getattr(request.state, "request_id", None) if request else None
+    if request_id:
+        error["request_id"] = request_id
+    response = JSONResponse({"error": error}, status_code=status_code)
+    if request_id:
+        response.headers["x-request-id"] = request_id
+    return response
