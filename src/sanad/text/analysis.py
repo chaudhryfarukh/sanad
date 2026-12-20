@@ -15,11 +15,13 @@ from sanad.text import arabic
 
 Language = Literal["ar", "en", "mixed", "und"]
 
-_ARABIC_LETTER = re.compile("[\u0620-\u064a\u0671-\u06d3\u06fa-\u06fc\u0750-\u077f\u08a0-\u08c9]")
+_ARABIC_LETTERS = "\u0620-\u064a\u0671-\u06d3\u06fa-\u06fc\u0750-\u077f\u08a0-\u08c9"
+_ARABIC_LETTER = re.compile(f"[{_ARABIC_LETTERS}]")
 _LATIN_LETTER = re.compile("[A-Za-z\u00c0-\u024f]")
-# Letters and digits form separate tokens: PDF extraction often glues a number
-# to the neighbouring Arabic word ("يوماً21") when it reorders bidi runs.
-_TOKEN = re.compile(r"[^\W\d_]+|\d+")
+# Arabic letters, other letters and digits form separate tokens. PDF extraction
+# glues a number or a Latin word to the neighbouring Arabic word ("يوماً21",
+# "ويُمنعVPN") when it reorders bidi runs, and no real word mixes the scripts.
+_TOKEN = re.compile(rf"[{_ARABIC_LETTERS}]+|[^\W\d_{_ARABIC_LETTERS}]+|\d+")
 _ARABIC_TOKEN = re.compile("^[\u0621-\u064a]+$")
 
 _EN_STOPWORDS = frozenset(

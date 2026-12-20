@@ -139,6 +139,9 @@ class TestAnalyze:
     def test_digits_glued_to_words_are_separate_terms(self) -> None:
         assert terms("يوماً21 HR12") == ["يوم", "21", "hr", "12"]
 
+    def test_latin_glued_to_arabic_is_a_separate_term(self) -> None:
+        assert terms("ويُمنعVPN الإدارةWorkday") == ["ويمنع", "يمنع", "vpn", "ادار", "workday"]
+
     def test_empty_and_punctuation_only(self) -> None:
         assert analyze("") == []
         assert analyze("؟؟ ، !!") == []
